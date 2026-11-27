@@ -33,6 +33,9 @@ description: 通过 bsq-k8s CLI 和 HTTP API 管理 KubeSphere、Kubernetes，�
 - 所有资源写命令默认 server-side `dryRun=All`，只有 `--execute` 才真实生效；真实执行也先预演。输出 `persisted:false` 表示未变更。`--execute` 是技术开关，不替代用户授权。
 - 命令用 UID/resourceVersion 防止覆盖并发修改。401、403、409、网络失败或超时后不盲目重试写请求，先读实际状态；401 可 `login --refresh` 后只读核对。批量清单跨资源没有事务，失败时报告已执行项和失败位置。
 - `can-i` 在 KubeSphere 下可能检查的是代理服务账号，并不证明平台账号的完整权限。实际目标的服务端预演通过才证明该请求被接收。
-- 实际变更后运行 `rollout status ... --wait`，再看 Pod 的初始化状态、实际 `imageID`、就绪与事件；必要时调用已知业务健康接口。分别报告“API 提交”“Pod 发布”“业务验证”；PATCH/预演成功都不等于端到端成功。
+- 实际变更后，默认只执行**单次** `rollout status ... --wait`（默认超时 600 秒、每 15 秒轮询；新 Pod 出现镜像拉取/配置/崩溃等明确异常或遇到暂停/`OnDelete` 策略时会提前退出；已知启动较慢的服务可按需传 `--initial-delay`），等待该命令自然结束，**禁止 Agent 在外部循环调用 `get pods` / `rollout status` 反复轮询**。
+- 等待完成后，再一次性核对 Pod 的初始化状态、实际 `imageID`、就绪与事件；必要时调用已知业务健康接口。分别报告“API 提交”“Pod 发布”“业务验证”；PATCH/预演成功都不等于端到端成功。
+- 等待超时或提前失败时，直接查一次新 Pod 的事件/日志并汇报原因，不继续循环重试。
+- 若用户明确表示“只触发重启、不用等启动完成”，在 `--execute` 确认新 Pod 已触发创建后直接汇报，并注明“Pod 发布：未等待”。
 - 默认资源输出会隐藏 Secret/ConfigMap 正文、内联环境变量、命令参数和注解。只有任务确需敏感字段时显式 `--show-sensitive`，通过受控管道或私有文件处理，不能原样打印到会话。日志是原始文本，读取时限定容器、时间和行数，摘录前脱敏。
 - 当前工具不支持 exec/attach/cp/port-forward、drain/eviction、客户端证书或 kubeconfig exec 插件认证。遇到此类请求明确工具边界，核对可用 kubectl 与相应授权，不用浏览器绕过。

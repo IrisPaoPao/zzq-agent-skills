@@ -35,12 +35,13 @@ bsq-k8s -p dev -n team restart deploy/app
 bsq-k8s -p dev -n team scale deploy/app --replicas 2
 bsq-k8s -p dev -n team pause deploy/app
 bsq-k8s -p dev -n team resume deploy/app
-bsq-k8s -p dev -n team rollout status deploy/app --wait --wait-timeout 300
+bsq-k8s -p dev -n team rollout status deploy/app --wait --wait-timeout 600 --interval 15
+bsq-k8s -p dev -n team rollout status deploy/app --wait --initial-delay 180
 bsq-k8s -p dev -n team rollout history deploy/app
 bsq-k8s -p dev -n team rollout undo deploy/app --revision 12
 ```
 
-镜像支持 Deployment/StatefulSet/DaemonSet/CronJob；重启支持前三者；扩缩容不支持 DaemonSet。`rollout status` 支持前三者；`history/undo` 当前只支持 Deployment。OnDelete 策略不会自动删旧 Pod；暂停的 Deployment 不允许直接 restart。CronJob 镜像更新影响后续任务，不更新已有 Job。
+镜像支持 Deployment/StatefulSet/DaemonSet/CronJob；重启支持前三者；扩缩容不支持 DaemonSet。`rollout status --wait` 支持前三者（默认超时 600 秒、每 15 秒轮询，支持 `--initial-delay`；新 Pod 出现镜像拉取/配置/崩溃异常或遇到暂停/`OnDelete` 时提前退出），变更后仅需单次等待，不在外部循环轮询；`history/undo` 当前只支持 Deployment。OnDelete 策略不会自动删旧 Pod；暂停的 Deployment 不允许直接 restart。CronJob 镜像更新影响后续任务，不更新已有 Job。
 
 ## 配置和通用资源
 
