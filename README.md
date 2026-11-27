@@ -54,6 +54,12 @@ ln -s ~/.claude/skills-zzq/* ~/.claude/skills/
 |---|---|
 | [bs-openapi-config-studio](./bs-openapi-config-studio/) | 通过 Config Studio 创建、校验、原生导出，并在授权后安装和验证 BS OpenAPI 全局配置包 |
 
+### 开放接口调试
+
+| Skill | 用途 |
+|---|---|
+| [bs-api](./bs-api/) | 通过 bsq-api CLI 调用博思开放平台 / 行业应用 V2.0 加密接口，支持连接导入、接口发现与模板拉取、电子凭证开具/查询/作废/下载与报文加解密 |
+
 ### 数据网关
 
 | Skill | 用途 |

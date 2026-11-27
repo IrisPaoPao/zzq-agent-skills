@@ -1,0 +1,4 @@
+interface:
+  display_name: "BS 开放接口与电子凭证调试"
+  short_description: "通过 bsq-api CLI 调用博思 V2.0 加密接口，发现模板并执行电子凭证查询、开具、作废与下载"
+  default_prompt: "使用 $bs-api 核对目标环境配置与接口清单，预演并按授权调用博思开放接口或电子凭证服务。"
