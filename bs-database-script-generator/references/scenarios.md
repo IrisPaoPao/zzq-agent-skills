@@ -190,6 +190,8 @@ if (!missColumn("table_name", "col_a")) {
 
 ## 7. 插入数据
 
+> **注意**：`notExist("...")` 内的 SQL **必须是单行字符串**，不要用多行 `"""..."""` 或跨行拼接；也不要在各 `if` 块外加 `def changed = false` 之类的自定义 Groovy 变量来控制后续逻辑，否则 `sql-translate` 转换器会静默丢弃判重或业务 SQL。
+
 ### TDSQL / Oracle 通用
 ```groovy
 if (notExist("select * from sys_config where fkey = 'xxx'")) {

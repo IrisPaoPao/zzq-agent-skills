@@ -23,6 +23,18 @@ ls 运营支撑门户/temp/
 grep -rln 'missTable("<table>"' 行业应用/ 运营支撑门户/
 ```
 
+## 怎么确认需要生成哪些方言源稿
+
+生成脚本前先读取对应门类的配置文件：
+
+```bash
+cat <门类>/tool/config/sys-config.table
+```
+
+- `tdsqlDatabaseDirList` 非空 → 生成 `_TDSQL_` 源稿
+- `oracleDatabaseDirList` 非空 → 生成 `_ORACLE_` 源稿
+- 例如 `运营支撑门户/tool/config/sys-config.table` 仅配置了 `tdsqlDatabaseDirList="mysql,h2"` 且 `oracleDatabaseDirList=""`，因此**只生成 `_TDSQL_` 源稿，绝不多交 `_ORACLE_` 源稿**。
+
 ## 三类目录的角色
 
 | 目录 | 用途 | 看什么 |

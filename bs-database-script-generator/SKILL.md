@@ -18,7 +18,7 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
    - 用户没说产品 → `ls 行业应用/temp/` 或 `ls 运营支撑门户/temp/` 找产品列表
    - 用户没说版本号 → 看 `行业应用/business/<product>/` 的最新版本目录
    - 该产品 / 该作者第一次接触 → 读 1–2 个相邻脚本学风格（具体方法见「相邻脚本识别」）
-3. **确认写入位置并决定文件集合。** 仅在产品 `temp/` 目录新建或修改未归档草稿。`backup/` 和 `business/` 中的脚本只可用于核对历史与学习风格，绝不能修改。若已归档脚本需要修复、补充或纠正，必须在 `temp/` 新增一对后续迁移脚本来达到目标状态。默认 TDSQL 和 Oracle 各一份。多张表按表拆；多类操作（建表 vs 改表 vs 加索引）按操作类型拆；同一张表的多字段、多索引可以合并到一个文件，**但每个字段、每个索引各自一个 `if` 包裹**（原因见硬约束 #1）。
+3. **确认写入位置并决定文件集合。** 仅在产品 `temp/` 目录新建或修改未归档草稿。`backup/` 和 `business/` 中的脚本只可用于核对历史与学习风格，绝不能修改。若已归档脚本需要修复、补充或纠正，必须在 `temp/` 新增一对后续迁移脚本来达到目标状态。先读取 `<门类>/tool/config/sys-config.table`（例如 `行业应用/tool/config/sys-config.table` 或 `运营支撑门户/tool/config/sys-config.table`）决定需要生成的基准方言：`tdsqlDatabaseDirList` 非空才生成 `_TDSQL_`，`oracleDatabaseDirList` 非空才生成 `_ORACLE_`（如运营支撑门户 `oracleDatabaseDirList=""`，仅生成 `_TDSQL_` 源稿，不要多交 Oracle 源稿）；仓库无该配置时再回退为默认双版本并提示核对。多张表按表拆；多类操作（建表 vs 改表 vs 加索引）按操作类型拆；同一张表的多字段、多索引可以合并到一个文件，**但每个字段、每个索引各自一个 `if` 包裹**（原因见硬约束 #1）。
 4. **包装与转换。** 选对幂等包装（`missTable` / `missColumn` / `missIndex` / `notExist`），SQL 主体放进 `executeMultiCommand("""...""")`，并按 TDSQL ↔ Oracle 方言转换类型与约束。模板片段在 `references/scenarios.md`，方言映射在 `references/dialects.md`。
 5. **回读校验。** 按下文「快速检查清单」过一遍。
 6. **回报路径。** 在最终回复里给出生成文件的相对路径或绝对路径。除非用户明确要求验证，**不要**主动跑 `start.bat migrate`。
@@ -30,7 +30,7 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
 | 项 | 用户给定 | 能否推断 | 不确定时怎么办 |
 |---|---|---|---|
 | 产品 / 目录 | 通常会给 | 给了表名时 `grep -rl 'missTable("<table>"' 行业应用/` | 列出仓库已有产品让用户选 |
-| 数据库 | 偶尔指定 | 默认双版本（TDSQL + Oracle） | 直接默认 |
+| 数据库 | 偶尔指定 | 先查 `<门类>/tool/config/sys-config.table` 的 `tdsqlDatabaseDirList` / `oracleDatabaseDirList`；无配置时再默认双版本 | 按非空配置生成，不为空配置方言生成多余源稿 |
 | 版本号 | 偶尔给 | 取 `行业应用/business/<product>/` 下最新目录名 | 推断结果跟用户对一下 |
 | 作者 | 通常不给 | `git config user.name` | 推断结果跟用户对一下 |
 | 操作描述 | SQL 本身已隐含 | 看 SQL 关键词 | 直接从 SQL 摘 |
@@ -53,6 +53,7 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
 10. **分表脚本生成后用 `wc -c` 验证 < 50 KB**（flyway 上限 65 KB；按年/按月分表经过工具展开会膨胀十几倍，必要时按 if 拆文件）。不分表脚本不用查。
 11. **归档脚本只读。** `行业应用/backup/`、`行业应用/business/`、`运营支撑门户/backup/` 和已发布迁移目录均不得修改；即使用户贴出的内容恰好来自其中，也只能将其作为参考。修复历史 DDL 时在对应 `temp/<product>/` 创建新的、按当前日期和序号命名的迁移脚本，不得回写历史文件。
 12. **修改字段只判断存在。** 对 `ALTER TABLE ... MODIFY`（包括长度、类型、默认值、注释和 NULL/NOT NULL）只用 `!missColumn(table, column)` 包裹，不要叠加 `!nullable(...)`。`nullable()` 不作为字段修改的执行条件，避免把字段当前状态误当成迁移前置条件。
+13. **Groovy 写法必须兼容归档转换器（`sql-translate`）。** 禁止在脚本中定义或赋值自定义 Groovy 变量/布尔标志（如 `def changed = false`、`changed = true`、`if (changed)`），转换器会静默丢弃变量声明或赋值导致产物报错/失真；`notExist(...)`、`missTable(...)`、`missColumn(...)`、`missIndex(...)` 等条件判断必须使用**单行字符串参数**，禁止多行 `"""..."""` 或跨行写法（否则 `SqlCheckRunner` 预检仍可能通过，但转换产物会出现 `if (null)`、丢判重甚至漏掉业务 SQL）。多行 SQL 仅写在 `executeMultiCommand("""...""")` 内。
 
 ### 数据库对象命名与建表基线
 
@@ -77,6 +78,7 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
   - 序号位数与目标目录现有脚本对齐（多数为两位 `01–99`）。
   - 英文描述简短可识别即可，例如 `create_table_xxx`、`alter_xxx_add_yyy`、`drop_index_xxx`。
   - 版本号方括号包裹：`[1.4.3.0]`，缺省时从 `business/<product>/` 已有版本目录推断最新或下一版本。
+  - 仅针对 `<门类>/tool/config/sys-config.table` 中配置非空的基准方言（`tdsqlDatabaseDirList` / `oracleDatabaseDirList`）生成对应源稿（如运营支撑门户仅生成 `_TDSQL_` 源稿）。
 
 ## 相邻脚本识别（动态学风格，不写死）
 
@@ -119,7 +121,7 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
 | `missTable(table)` | 表不存在 → true | |
 | `missColumn(table, column)` | 字段不存在 → true | |
 | `missIndex(table, index)` | 索引不存在 → true | 删索引用 `!missIndex(...)` |
-| `notExist(sql)` | 查询无结果 → true | 写法（`select *` 或 `select 1`）按作者历史脚本沿用 |
+| `notExist(sql)` | 查询无结果 → true | 写法（`select *` 或 `select 1`）按作者历史脚本沿用；SQL 参数必须是单行字符串，禁止多行三引号或跨行拼接 |
 | `nullable(table, column)` | 字段允许 NULL → true | 仅用于查询元数据；不要作为 `ALTER TABLE ... MODIFY` 的执行条件 |
 | `println(msg)` | 控制台输出 | 仅在 else 分支提示用，不进日志文件 |
 | `toBytes(filename)` | 文件转 BLOB | 文件须与脚本同目录 |
@@ -145,3 +147,5 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
 11. 确认本次新增文件位于目标产品的 `temp/` 目录，且 `git diff --name-only` 不包含任何 `backup/`、`business/` 或已发布迁移目录下的脚本改动。
 12. 所有 `ALTER TABLE ... MODIFY` 仅由 `!missColumn(...)` 判断列存在，不包含 `nullable(...)` 条件。
 13. 新建对象已完成表/字段/索引命名长度、关键字、布尔字段前缀和标准审计字段检查；金额字段已按目标数据库核对精度。
+14. 生成的源稿方言与 `<门类>/tool/config/sys-config.table` 一致，未为空配置方言（如运营支撑门户的 Oracle）多交源稿。
+15. 无自定义 Groovy 变量声明/赋值（如 `def xxxChanged = false`），所有 `notExist(...)` / `miss*(...)` 条件参数均为单行字符串。

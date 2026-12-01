@@ -70,8 +70,8 @@ bsq-sql-organize --undo
 bsq-sql-organize --platform <platform> --business <business> --version <version> --dry-run --verbose
 ```
 核对：
-1. `SqlCheckRunner` 校验是否通过（语法规范、命名格式、分表规则）。
-2. 生成的目标方言列表（TDSQL、MySQL、DRDS、Oracle、DM、Kingbase 等 13+ 种）是否完整。
+1. `SqlCheckRunner` 与内置 Groovy 兼容性校验是否通过（语法规范、命名格式、分表规则；拦截自定义 Groovy 变量/赋值、多行 `notExist`/`miss*`，以及翻译后出现的 `if (null)` 或判重/SQL 条数丢失）。
+2. 生成的目标方言列表是否与对应 `<门类>/tool/config/sys-config.table` 一致（例如运营支撑门户仅配置 `mysql,h2`，`oracleDatabaseDirList` 为空，不应提交 `_ORACLE_` 源稿）。
 3. 编排的 Flyway 序号 `V{version}_{product}_00_{seq}__...` 是否紧跟现有序号。
 4. 归档的目标路径是否正确（`backup/<business>/[child]/<YYYYMMDD>/`）。
 5. 若有分表规则变化，检查控制台打印的 `saas-sharding.yml.vm` Unified Diff。
@@ -81,6 +81,7 @@ bsq-sql-organize --platform <platform> --business <business> --version <version>
 ```bash
 bsq-sql-organize --platform <platform> --business <business> --version <version>
 ```
+整理完成后，建议抽查至少一个目标方言产物（如 `mysql` / `tdsql`）与源稿对比，确认条件判重与核心 SQL 语句完整保留（即便 `SqlCheckRunner` 预检已通过）。
 
 ### 4. 出现错误或需修改时：一键撤销
 如果整理后发现脚本业务内容写错、漏加字段或需要修改：
@@ -97,3 +98,4 @@ bsq-sql-organize --undo
 2. **多业务防误触拦截**：未指定 `--business` 时，若检测到多个业务目录存在草稿，CLI 会主动拦截并列出业务清单，杜绝误动他人草稿。
 3. **极速批处理（Batch Mode）**：内置 Java 桥接采用单进程批处理；实际耗时受脚本数量和运行环境影响，以本次结果为准。
 4. **事务与收据保护**：文件写入与收据更新共用异常恢复边界；收据写入失败也恢复之前内容。整理成功记录 v2 `.organize_receipt.json`，撤销前检查后续修改，撤销失败尝试恢复撤销前状态。回滚失败会报告具体路径，须保留现场，不能直接重跑；这不是数据库事务，也不保证断电或强制终止时的崩溃恢复。
+5. **Groovy 转换器兼容与产物完整性拦截**：针对 `.groovy` 源稿，工具在校验和规划阶段自动拦截自定义变量/赋值与多行 `notExist`/`miss*` 写法，并在翻译完成后校验产物未出现异常 `if (null)` 且判重块与核心 SQL 条数未减少；若触发拦截，须改用转换器兼容的单行 DSL 写法后再重新整理。

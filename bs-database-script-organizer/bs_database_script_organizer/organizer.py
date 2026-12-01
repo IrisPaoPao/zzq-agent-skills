@@ -33,6 +33,29 @@ JAR_FILE_RE = re.compile(
 )
 OUTPUT_RE = re.compile(r"^V[^_]+_\d+_00_(?P<number>\d+)__")
 ASSIGNMENT_RE = re.compile(r"(?m)^\s*(?P<key>[A-Za-z][A-Za-z0-9_]*)\s*=\s*\"(?P<value>[^\"]*)\"")
+GROOVY_TOKEN_RE = re.compile(
+    r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/'
+)
+DSL_GUARD_CALL_RE = re.compile(
+    r"\b(notExist|missTable|missColumn|missIndex|nullable|existTable|existColumn|existIndex)\s*\("
+)
+GROOVY_VAR_DECL_RE = re.compile(
+    r"^(?:def|boolean|Boolean|int|Integer|long|Long|String|var)\s+[A-Za-z_]\w*\s*="
+)
+GROOVY_VAR_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*\s*=(?!=)")
+GROOVY_EXEC_BODY_RE = re.compile(
+    r'\bexecute(?:MultiCommand)?\s*\(\s*(?:"""([\s\S]*?)"""|\'\'\'([\s\S]*?)\'\'\'|"((?:\\.|[^"\\\n])*)"|\'((?:\\.|[^\'\\\n])*)\')',
+    re.S,
+)
+SQL_LITERAL_OR_COMMENT_RE = re.compile(r"'(?:''|\\.|[^'])*'|--[^\n]*|/\*[\s\S]*?\*/")
+SQL_STMT_PATTERNS: dict[str, re.Pattern[str]] = {
+    "INSERT": re.compile(r"(?i)(?:^|;)\s*INSERT\s+INTO\b"),
+    "UPDATE": re.compile(r"(?i)(?:^|;)\s*UPDATE\b"),
+    "DELETE": re.compile(r"(?i)(?:^|;)\s*DELETE\b"),
+    "CREATE": re.compile(r"(?i)(?:^|;)\s*CREATE\b"),
+    "ALTER": re.compile(r"(?i)(?:^|;)\s*ALTER\b"),
+    "DROP": re.compile(r"(?i)(?:^|;)\s*DROP\b"),
+}
 
 JAVA_BRIDGE_SOURCE = """\
 import com.bosssoft.nontax3.saas.sql.translate.factory.SqlTransformFactory;
@@ -294,6 +317,138 @@ def groups(scripts: list[Script]) -> list[Group]:
     return sorted(result, key=lambda item: item.scripts[0].group_key)
 
 
+def _strip_groovy_comments(text: str) -> str:
+    """移除 // 与 /*...*/ 注释，保留换行与字符串字面量以维持行号准确。"""
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith("//"):
+            return ""
+        if token.startswith("/*"):
+            return "\n" * token.count("\n")
+        return token
+
+    return GROOVY_TOKEN_RE.sub(_replace, text)
+
+
+def _strip_groovy_comments_and_triple_strings(text: str) -> str:
+    """移除注释与三引号 SQL 体，仅保留 Groovy 控制流结构。"""
+    def _replace(match: re.Match[str]) -> str:
+        token = match.group(0)
+        if token.startswith("//"):
+            return ""
+        if token.startswith("/*") or token.startswith('"""') or token.startswith("'''"):
+            return "\n" * token.count("\n")
+        return token
+
+    return GROOVY_TOKEN_RE.sub(_replace, text)
+
+
+def validate_groovy_compatibility(path: Path, text: str) -> None:
+    """拦截会触发 sql-translate 静默丢块或失真的不兼容 Groovy 写法。"""
+    code = _strip_groovy_comments(text)
+    issues: list[str] = []
+
+    for match in DSL_GUARD_CALL_RE.finditer(code):
+        idx = match.end() - 1
+        depth = 0
+        length = len(code)
+        while idx < length:
+            if code.startswith('"""', idx):
+                end = code.find('"""', idx + 3)
+                idx = length if end == -1 else end + 3
+                continue
+            if code.startswith("'''", idx):
+                end = code.find("'''", idx + 3)
+                idx = length if end == -1 else end + 3
+                continue
+            ch = code[idx]
+            if ch in ('"', "'"):
+                idx += 1
+                while idx < length and code[idx] != ch:
+                    idx += 2 if code[idx] == "\\" else 1
+                idx += 1
+                continue
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    span = code[match.start():idx + 1]
+                    if "\n" in span or '"""' in span or "'''" in span:
+                        line_no = code.count("\n", 0, match.start()) + 1
+                        issues.append(
+                            f"第 {line_no} 行 {match.group(1)}(...) 使用了多行或三引号参数"
+                            "（sql-translate 要求单行字符串，否则预检通过但产物会退化为 if (null) 并丢失语句）"
+                        )
+                    break
+            idx += 1
+
+    control_flow = _strip_groovy_comments_and_triple_strings(text)
+    for line_no, raw_line in enumerate(control_flow.splitlines(), 1):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if GROOVY_VAR_DECL_RE.match(stripped) or GROOVY_VAR_ASSIGN_RE.match(stripped):
+            issues.append(
+                f"第 {line_no} 行存在自定义 Groovy 变量声明/赋值 `{stripped}`"
+                "（sql-translate 不兼容自定义变量，会静默丢失关联逻辑或导致产物执行失败）"
+            )
+
+    if issues:
+        detail = "\n  - ".join(issues)
+        raise OrganizeError(f"Groovy compatibility check failed for {path}:\n  - {detail}")
+
+
+def _count_groovy_guards(text: str) -> dict[str, int]:
+    control_flow = _strip_groovy_comments_and_triple_strings(text)
+    return {
+        name: len(re.findall(rf"\b{name}\s*\(", control_flow))
+        for name in ("notExist", "missTable", "missColumn", "missIndex")
+    }
+
+
+def _count_groovy_sql_statements(text: str) -> dict[str, int]:
+    code = _strip_groovy_comments(text)
+    counts = {name: 0 for name in SQL_STMT_PATTERNS}
+    for match in GROOVY_EXEC_BODY_RE.finditer(code):
+        body = next(group for group in match.groups() if group is not None)
+        cleaned = SQL_LITERAL_OR_COMMENT_RE.sub(
+            lambda m: "''" if m.group(0).startswith("'") else " ",
+            body,
+        )
+        for name, pattern in SQL_STMT_PATTERNS.items():
+            counts[name] += len(pattern.findall(cleaned))
+    return counts
+
+
+def verify_translation_integrity(source_path: Path, target: str, source_text: str, target_text: str) -> None:
+    """比对翻译前后判重块与核心 SQL 语句数量，防止转换器静默吞句。"""
+    issues: list[str] = []
+
+    source_ctrl = _strip_groovy_comments_and_triple_strings(source_text)
+    target_ctrl = _strip_groovy_comments_and_triple_strings(target_text)
+    if re.search(r"\bif\s*\(\s*null\s*\)", target_ctrl) and not re.search(r"\bif\s*\(\s*null\s*\)", source_ctrl):
+        issues.append("translated output contains synthetic 'if (null)'")
+
+    src_guards = _count_groovy_guards(source_text)
+    out_guards = _count_groovy_guards(target_text)
+    for name, src_count in src_guards.items():
+        if out_guards[name] < src_count:
+            issues.append(f"{name} count dropped ({src_count} -> {out_guards[name]})")
+
+    src_stmts = _count_groovy_sql_statements(source_text)
+    out_stmts = _count_groovy_sql_statements(target_text)
+    for kind, src_count in src_stmts.items():
+        if out_stmts[kind] < src_count:
+            issues.append(f"{kind} statement count dropped ({src_count} -> {out_stmts[kind]})")
+
+    if issues:
+        detail = "; ".join(issues)
+        raise OrganizeError(
+            f"translation integrity check failed for {source_path} -> {target}: {detail}"
+        )
+
+
 def require_command(command: str) -> None:
     if shutil.which(command) is None:
         raise OrganizeError(f"required command not found on PATH: {command}")
@@ -351,6 +506,8 @@ def bridge_command(platform_root: Path) -> list[str]:
 
 
 def validate(script: Script, platform_root: Path, database_root: Path) -> None:
+    if script.ext == "groovy":
+        validate_groovy_compatibility(script.path, script.path.read_text(encoding="utf-8-sig"))
     jar, _ = java_classpath(platform_root)
     check_rule = platform_root / "tool" / "config" / "check-rule.yml"
     sharding = database_root / "行业应用" / "saas-sharding.yml.vm"
@@ -515,6 +672,7 @@ def plan(
     # Step 1: Gather all required translation tasks across groups and run them in batch!
     # Tasks grouped by platform
     platform_tasks: dict[str, list[dict[str, Any]]] = {}
+    source_texts: dict[Path, str] = {}
     temp_dir = Path(tempfile.mkdtemp(prefix="saas_organize_canonical_"))
 
     try:
@@ -530,6 +688,10 @@ def plan(
             for current in group.scripts:
                 if current.source not in targets or not targets[current.source]:
                     raise OrganizeError(f"no target dialect configured for {current.source}: {current.path}")
+                if current.ext == "groovy":
+                    text = current.path.read_text(encoding="utf-8-sig")
+                    validate_groovy_compatibility(current.path, text)
+                    source_texts[current.path] = text
 
                 # Ensure canonical path
                 if JAR_FILE_RE.fullmatch(current.path.name):
@@ -586,6 +748,8 @@ def plan(
                 for target in targets[current.source]:
                     task_id = f"{group.platform}::{current.path.name}::{target}"
                     target_sql, sharding_yaml, _ = batch_results[task_id]
+                    if current.ext == "groovy":
+                        verify_translation_integrity(current.path, target, source_texts[current.path], target_sql)
 
                     if group.platform == "industry" and sharding_yaml and original_sharding is not None and sharding_yaml != original_sharding:
                         if updated_sharding is not None and updated_sharding != sharding_yaml:
@@ -622,6 +786,10 @@ def plan(
 
                     # 只有涉及分表分库的表才需要写入 business/ 并更新 schema_version.sql
                     if sub_and_not_create:
+                        if current.ext == "groovy":
+                            verify_translation_integrity(
+                                current.path, "tdsql-legacy", source_texts[current.path], legacy_sql,
+                            )
                         tdsql_target = "tdsql" if "tdsql" in targets[current.source] else targets[current.source][0]
                         business_sequence = generated_sequences.get((current.path.name, tdsql_target))
                         if business_sequence is None:
