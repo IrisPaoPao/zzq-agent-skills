@@ -9,11 +9,13 @@ import sys
 from pathlib import Path
 
 from bs_database_script_organizer.organizer import (
+    MAX_RECEIPT_HISTORY,
     RECEIPT_FILENAME,
     OrganizeError,
     apply_plan,
     discover,
     groups,
+    inspect_existing_receipt,
     plan,
     print_sharding_diff,
     resolve_database_root,
@@ -68,6 +70,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--dry-run",
         action="store_true",
         help="validate and transform without changing files",
+    )
+    parser.add_argument(
+        "--allow-comment-loss",
+        action="store_true",
+        help="allow organizing when SQL translator drops or empties DDL table/column comments (prints a warning)",
     )
     parser.add_argument(
         "--verbose",
@@ -128,7 +135,12 @@ def main(argv: list[str] | None = None) -> int:
         validate(script, platform_root, database_root)
 
     print("Validation passed. Planning migrations and archiving (Batch mode)...")
-    writes, moves, schema_appends, orig_sharding, upd_sharding = plan(database_root, groups_to_process, backup_date)
+    writes, moves, schema_appends, orig_sharding, upd_sharding = plan(
+        database_root,
+        groups_to_process,
+        backup_date,
+        allow_comment_loss=args.allow_comment_loss,
+    )
 
     if upd_sharding and orig_sharding and upd_sharding != orig_sharding:
         if args.verbose or args.dry_run:
@@ -145,6 +157,23 @@ def main(argv: list[str] | None = None) -> int:
             dst_rel = dst.relative_to(database_root)
             print(f"  [>] {src_rel} -> {dst_rel}")
         print("----------------------\n")
+
+    existing_receipt = inspect_existing_receipt(database_root)
+    if existing_receipt is not None:
+        if existing_receipt.get("valid_v2"):
+            meta = existing_receipt.get("metadata") or {}
+            ts = existing_receipt.get("timestamp") or "unknown"
+            depth = existing_receipt.get("history_depth", 1)
+            print(
+                f"[WARN] Existing {RECEIPT_FILENAME} detected (time={ts}, business={meta.get('business', 'unknown')}, "
+                f"version={meta.get('version', 'unknown')}, chain_depth={depth}). "
+                f"Archiving will prepend this batch and retain up to {MAX_RECEIPT_HISTORY} recent batch receipts."
+            )
+        else:
+            print(
+                f"[WARN] Existing non-v2 or unreadable {RECEIPT_FILENAME} detected. "
+                f"Archiving will overwrite it without preserving undo entry for the old batch; back it up manually first if needed."
+            )
 
     if args.dry_run:
         print(f"[DRY-RUN] Validated {len(scripts)} scripts in {len(groups_to_process)} groups.")

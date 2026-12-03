@@ -1,5 +1,7 @@
 """Groovy 兼容性校验与翻译产物完整性检查测试，不依赖 Java 翻译引擎。"""
 
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -134,6 +136,153 @@ if (missTable("t_bill")) {
         out = src + "\n" + src.replace("t_bill", "t_bill_202601")
         organizer.verify_translation_integrity(Path("shard.groovy"), "mysql", src, out)
 
+    def test_mysql_empty_column_comment_rejected(self):
+        src = """\
+if (missColumn("ZHSF_BASE_TEMPLATE", "ARREARS_REMINDER_MODE")) {
+    executeMultiCommand(\"\"\"
+        ALTER TABLE ZHSF_BASE_TEMPLATE ADD COLUMN ARREARS_REMINDER_MODE VARCHAR(20) COMMENT '欠费提醒方式';
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        out = """\
+if (missColumn("ZHSF_BASE_TEMPLATE", "ARREARS_REMINDER_MODE")) {
+    executeMultiCommand(\"\"\"
+        ALTER TABLE ZHSF_BASE_TEMPLATE ADD COLUMN ARREARS_REMINDER_MODE VARCHAR(20) COMMENT '';
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        with self.assertRaises(organizer.OrganizeError) as ctx:
+            organizer.verify_translation_integrity(Path("alter.groovy"), "mysql", src, out)
+        self.assertIn("non-empty DDL comment count dropped (1 -> 0)", str(ctx.exception))
+        self.assertIn("--allow-comment-loss", str(ctx.exception))
+
+    def test_oracle_dropped_comment_on_column_rejected(self):
+        src = """\
+if (missColumn("ZHSF_BASE_TEMPLATE", "ARREARS_REMINDER_MODE")) {
+    executeMultiCommand(\"\"\"
+        ALTER TABLE ZHSF_BASE_TEMPLATE ADD ARREARS_REMINDER_MODE VARCHAR2(20);
+        COMMENT ON COLUMN ZHSF_BASE_TEMPLATE.ARREARS_REMINDER_MODE IS '欠费提醒方式';
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        out = """\
+if (missColumn("ZHSF_BASE_TEMPLATE", "ARREARS_REMINDER_MODE")) {
+    executeMultiCommand(\"\"\"
+        ALTER TABLE ZHSF_BASE_TEMPLATE ADD ARREARS_REMINDER_MODE VARCHAR2(20);
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        with self.assertRaises(organizer.OrganizeError) as ctx:
+            organizer.verify_translation_integrity(Path("alter.groovy"), "oracle", src, out)
+        msg = str(ctx.exception)
+        self.assertIn("COMMENT ON statement count dropped (1 -> 0)", msg)
+        self.assertIn("non-empty DDL comment count dropped (1 -> 0)", msg)
+
+    def test_oracle_empty_comment_on_column_rejected(self):
+        src = """\
+if (missColumn("T_DEMO", "COL_A")) {
+    executeMultiCommand(\"\"\"
+        ALTER TABLE T_DEMO ADD COL_A VARCHAR2(20);
+        COMMENT ON COLUMN T_DEMO.COL_A IS '说明';
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        out = """\
+if (missColumn("T_DEMO", "COL_A")) {
+    executeMultiCommand(\"\"\"
+        ALTER TABLE T_DEMO ADD COL_A VARCHAR2(20);
+        COMMENT ON COLUMN T_DEMO.COL_A IS '';
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        with self.assertRaises(organizer.OrganizeError) as ctx:
+            organizer.verify_translation_integrity(Path("alter.groovy"), "oracle", src, out)
+        self.assertIn("non-empty DDL comment count dropped (1 -> 0)", str(ctx.exception))
+
+    def test_dml_string_literal_containing_comment_keyword_passes(self):
+        src = """\
+if (notExist("select 1 from sys_config where fkey = 'k1'")) {
+    executeMultiCommand(\"\"\"
+        INSERT INTO sys_config (fid, fvalue) VALUES ('1', 'COMMENT ''x'' demo');
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        out = """\
+if (notExist("select 1 from sys_config where fkey = 'k1'")) {
+    executeMultiCommand(\"\"\"
+        INSERT INTO sys_config (fid, fvalue) VALUES ('1', 'normalized');
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        organizer.verify_translation_integrity(Path("dml.groovy"), "mysql", src, out)
+
+    def test_sharding_expansion_with_comments_passes(self):
+        src = """\
+if (missTable("t_bill")) {
+    executeMultiCommand(\"\"\"
+        CREATE TABLE t_bill (
+            rec_id bigint NOT NULL COMMENT '主键'
+        ) COMMENT='账单表';
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        out = src + "\n" + src.replace("t_bill", "t_bill_202601")
+        organizer.verify_translation_integrity(Path("shard.groovy"), "mysql", src, out)
+
+    def test_allow_comment_loss_permits_comment_drop_with_warning(self):
+        src = """\
+if (missColumn("T_DEMO", "COL_A")) {
+    executeMultiCommand(\"\"\"
+        ALTER TABLE T_DEMO ADD COLUMN COL_A VARCHAR(20) COMMENT '中文注释';
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        out_comment_lost = """\
+if (missColumn("T_DEMO", "COL_A")) {
+    executeMultiCommand(\"\"\"
+        ALTER TABLE T_DEMO ADD COLUMN COL_A VARCHAR(20) COMMENT '';
+    \"\"\")
+} else {
+    println("skip");
+}
+"""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            organizer.verify_translation_integrity(
+                Path("alter.groovy"), "mysql", src, out_comment_lost, allow_comment_loss=True
+            )
+        self.assertIn("[WARN]", stderr.getvalue())
+        self.assertIn("non-empty DDL comment count dropped", stderr.getvalue())
+
+        # 结构损坏（如 if (null)）即使开启 allow_comment_loss 也必须严格拦截。
+        broken_out = out_comment_lost.replace('missColumn("T_DEMO", "COL_A")', "null")
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(organizer.OrganizeError) as ctx:
+                organizer.verify_translation_integrity(
+                    Path("alter.groovy"), "mysql", src, broken_out, allow_comment_loss=True
+                )
+        self.assertIn("if (null)", str(ctx.exception))
+
 
 class PlanGuardIntegrationTests(unittest.TestCase):
     def _setup_operate_root(self, root: Path, oracle_dirs: str = "") -> None:
@@ -200,7 +349,37 @@ class PlanGuardIntegrationTests(unittest.TestCase):
             ):
                 with self.assertRaises(organizer.OrganizeError) as ctx:
                     organizer.plan(root, organizer.groups(scripts), "20261201")
-            self.assertIn("translation integrity check failed", str(ctx.exception))
+                self.assertIn("translation integrity check failed", str(ctx.exception))
+
+    def test_plan_comment_loss_blocked_by_default_and_allowed_by_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._setup_operate_root(root)
+            draft = root / "运营支撑门户/temp/02_value_added/2026-12-01_a_01__demo_TDSQL_[1.5.0].groovy"
+            draft.parent.mkdir(parents=True, exist_ok=True)
+            src = (
+                'if (missColumn("T_DEMO", "COL_A")) {\n'
+                '    executeMultiCommand("ALTER TABLE T_DEMO ADD COLUMN COL_A VARCHAR(20) COMMENT \'说明\';")\n'
+                '} else {\n    println("skip");\n}\n'
+            )
+            lost = src.replace("COMMENT '说明'", "COMMENT ''")
+            draft.write_text(src, encoding="utf-8")
+            scripts = organizer.discover(root, "operate", "02_value_added", None, None)
+            with patch.object(
+                organizer,
+                "execute_batch_transform",
+                side_effect=lambda tasks, _: {t["id"]: (lost, None, False) for t in tasks},
+            ):
+                with self.assertRaises(organizer.OrganizeError) as ctx:
+                    organizer.plan(root, organizer.groups(scripts), "20261201")
+                self.assertIn("non-empty DDL comment count dropped", str(ctx.exception))
+
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    writes, _, _, _, _ = organizer.plan(
+                        root, organizer.groups(scripts), "20261201", allow_comment_loss=True
+                    )
+                self.assertTrue(writes)
+                self.assertIn("[WARN]", err.getvalue())
 
 
 if __name__ == "__main__":

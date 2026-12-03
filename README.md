@@ -38,8 +38,9 @@ ln -s ~/.claude/skills-zzq/* ~/.claude/skills/
 
 | Skill | 用途 |
 |---|---|
-| [bs-database-script-generator](./bs-database-script-generator/) | 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移脚本（TDSQL + Oracle 双版本、命名规则、序号递增、SQL → Groovy 幂等包装、方言转换） |
+| [bs-database-script-generator](./bs-database-script-generator/) | 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移脚本（行业 TDSQL + Oracle 双版本、运营仅 MySQL/`_TDSQL_`、命名规则、序号递增、SQL → Groovy 幂等包装、方言转换） |
 | [bs-database-script-organizer](./bs-database-script-organizer/) | 在 saas-database 仓库整理与归档脚本（复刻 数据库脚本工具.exe），校验语法与分表规则、自动转换多方言、编排 Flyway 版本递增序号、更新 schema_version 并归档到 backup/ |
+| [bs-database-script-verifier](./bs-database-script-verifier/) | 在 saas-database 固定验证库执行并验收 Flyway 迁移脚本（行业 MySQL+Oracle / 运营 MySQL），执行前只读防跳过核查、工作区切换执行后立即还原配置 |
 
 ### 菜单管理
 

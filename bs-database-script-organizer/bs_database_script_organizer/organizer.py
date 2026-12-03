@@ -20,6 +20,7 @@ from typing import Any
 
 
 RECEIPT_FILENAME = ".organize_receipt.json"
+MAX_RECEIPT_HISTORY = 5
 
 FILE_RE = re.compile(
     r"^(?P<date>\d{4}-\d{2}-\d{2})_(?P<author>.+?)_(?P<order>\d{2,3})_{1,2}"
@@ -48,6 +49,15 @@ GROOVY_EXEC_BODY_RE = re.compile(
     re.S,
 )
 SQL_LITERAL_OR_COMMENT_RE = re.compile(r"'(?:''|\\.|[^'])*'|--[^\n]*|/\*[\s\S]*?\*/")
+# 单遍扫描 DDL 注释，避免把普通 DML 字符串字面量误算成表/列注释。
+SQL_COMMENT_TOKEN_RE = re.compile(
+    r"--[^\n]*|/\*[\s\S]*?\*/|"
+    r"\bCOMMENT\s+ON\s+(?:TABLE|COLUMN)\b[^;]*?\bIS\s*'(?P<comment_on_text>(?:''|[^'])*)'|"
+    r"(?P<comment_on_bare>\bCOMMENT\s+ON\s+(?:TABLE|COLUMN)\b)|"
+    r"\bCOMMENT\s*=?\s*'(?P<inline_text>(?:''|[^'])*)'|"
+    r"'(?:''|[^'])*'",
+    re.IGNORECASE,
+)
 SQL_STMT_PATTERNS: dict[str, re.Pattern[str]] = {
     "INSERT": re.compile(r"(?i)(?:^|;)\s*INSERT\s+INTO\b"),
     "UPDATE": re.compile(r"(?i)(?:^|;)\s*UPDATE\b"),
@@ -421,8 +431,36 @@ def _count_groovy_sql_statements(text: str) -> dict[str, int]:
     return counts
 
 
-def verify_translation_integrity(source_path: Path, target: str, source_text: str, target_text: str) -> None:
-    """比对翻译前后判重块与核心 SQL 语句数量，防止转换器静默吞句。"""
+def _count_groovy_ddl_comments(text: str) -> dict[str, int]:
+    """统计 Groovy 脚本中 DDL 的 COMMENT ON 语句与非空注释数量。"""
+    code = _strip_groovy_comments(text)
+    counts = {"comment_on": 0, "non_empty_comments": 0}
+    for match in GROOVY_EXEC_BODY_RE.finditer(code):
+        body = next(group for group in match.groups() if group is not None)
+        for token in SQL_COMMENT_TOKEN_RE.finditer(body):
+            comment_on_text = token.group("comment_on_text")
+            if comment_on_text is not None:
+                counts["comment_on"] += 1
+                if comment_on_text.replace("''", "'").strip():
+                    counts["non_empty_comments"] += 1
+            elif token.group("comment_on_bare") is not None:
+                counts["comment_on"] += 1
+            else:
+                inline_text = token.group("inline_text")
+                if inline_text is not None and inline_text.replace("''", "'").strip():
+                    counts["non_empty_comments"] += 1
+    return counts
+
+
+def verify_translation_integrity(
+    source_path: Path,
+    target: str,
+    source_text: str,
+    target_text: str,
+    *,
+    allow_comment_loss: bool = False,
+) -> None:
+    """比对翻译前后判重块、核心 SQL 语句及 DDL 注释数量，防止转换器静默吞句或丢注释。"""
     issues: list[str] = []
 
     source_ctrl = _strip_groovy_comments_and_triple_strings(source_text)
@@ -442,10 +480,36 @@ def verify_translation_integrity(source_path: Path, target: str, source_text: st
         if out_stmts[kind] < src_count:
             issues.append(f"{kind} statement count dropped ({src_count} -> {out_stmts[kind]})")
 
+    comment_issues: list[str] = []
+    src_comments = _count_groovy_ddl_comments(source_text)
+    out_comments = _count_groovy_ddl_comments(target_text)
+    if out_comments["comment_on"] < src_comments["comment_on"]:
+        comment_issues.append(
+            f"COMMENT ON statement count dropped ({src_comments['comment_on']} -> {out_comments['comment_on']})"
+        )
+    if out_comments["non_empty_comments"] < src_comments["non_empty_comments"]:
+        comment_issues.append(
+            f"non-empty DDL comment count dropped ({src_comments['non_empty_comments']} -> {out_comments['non_empty_comments']})"
+        )
+
+    if comment_issues:
+        if allow_comment_loss:
+            print(
+                f"[WARN] DDL comment loss allowed for {source_path} -> {target}: {'; '.join(comment_issues)}",
+                file=sys.stderr,
+            )
+        else:
+            issues.extend(comment_issues)
+
     if issues:
         detail = "; ".join(issues)
+        hint = (
+            " (check source SQL comment syntax or re-run with --allow-comment-loss if comment omission is intentional)"
+            if comment_issues and not allow_comment_loss
+            else ""
+        )
         raise OrganizeError(
-            f"translation integrity check failed for {source_path} -> {target}: {detail}"
+            f"translation integrity check failed for {source_path} -> {target}: {detail}{hint}"
         )
 
 
@@ -659,6 +723,8 @@ def plan(
     database_root: Path,
     all_groups: list[Group],
     date: str,
+    *,
+    allow_comment_loss: bool = False,
 ) -> tuple[dict[Path, bytes], list[tuple[Path, Path]], list[dict[str, Any]], str | None, str | None]:
     writes: dict[Path, bytes] = {}
     moves: list[tuple[Path, Path]] = []
@@ -749,7 +815,13 @@ def plan(
                     task_id = f"{group.platform}::{current.path.name}::{target}"
                     target_sql, sharding_yaml, _ = batch_results[task_id]
                     if current.ext == "groovy":
-                        verify_translation_integrity(current.path, target, source_texts[current.path], target_sql)
+                        verify_translation_integrity(
+                            current.path,
+                            target,
+                            source_texts[current.path],
+                            target_sql,
+                            allow_comment_loss=allow_comment_loss,
+                        )
 
                     if group.platform == "industry" and sharding_yaml and original_sharding is not None and sharding_yaml != original_sharding:
                         if updated_sharding is not None and updated_sharding != sharding_yaml:
@@ -788,7 +860,11 @@ def plan(
                     if sub_and_not_create:
                         if current.ext == "groovy":
                             verify_translation_integrity(
-                                current.path, "tdsql-legacy", source_texts[current.path], legacy_sql,
+                                current.path,
+                                "tdsql-legacy",
+                                source_texts[current.path],
+                                legacy_sql,
+                                allow_comment_loss=allow_comment_loss,
                             )
                         tdsql_target = "tdsql" if "tdsql" in targets[current.source] else targets[current.source][0]
                         business_sequence = generated_sequences.get((current.path.name, tdsql_target))
@@ -911,6 +987,51 @@ def _apply_file_states(
         raise
 
 
+def _is_valid_v2_receipt_dict(obj: Any) -> bool:
+    return (
+        isinstance(obj, dict)
+        and obj.get("format_version") == 2
+        and isinstance(obj.get("files"), list)
+    )
+
+
+def _trim_receipt_history(receipt: dict[str, Any], remaining: int) -> dict[str, Any]:
+    """裁剪历史收据链深度，最多保留 remaining 层 previous_receipt。"""
+    trimmed = dict(receipt)
+    previous = trimmed.get("previous_receipt")
+    if remaining <= 0 or not _is_valid_v2_receipt_dict(previous):
+        trimmed.pop("previous_receipt", None)
+    else:
+        trimmed["previous_receipt"] = _trim_receipt_history(previous, remaining - 1)
+    return trimmed
+
+
+def inspect_existing_receipt(database_root: Path) -> dict[str, Any] | None:
+    """检查根目录下是否已有归档收据，供预览和归档前发出覆盖提示。"""
+    root = database_root.resolve()
+    receipt_path = _checked_path(root, root / RECEIPT_FILENAME)
+    if not receipt_path.is_file():
+        return None
+    try:
+        parsed = json.loads(receipt_path.read_bytes())
+    except Exception:
+        return {"valid_v2": False}
+    if not _is_valid_v2_receipt_dict(parsed):
+        return {"valid_v2": False}
+
+    depth = 1
+    cursor = parsed.get("previous_receipt")
+    while _is_valid_v2_receipt_dict(cursor):
+        depth += 1
+        cursor = cursor.get("previous_receipt")
+    return {
+        "valid_v2": True,
+        "timestamp": parsed.get("timestamp"),
+        "metadata": parsed.get("metadata") if isinstance(parsed.get("metadata"), dict) else {},
+        "history_depth": depth,
+    }
+
+
 def apply_plan(
     database_root: Path,
     writes: dict[Path, bytes],
@@ -941,7 +1062,7 @@ def apply_plan(
         raise OrganizeError("plan must not modify the receipt directly")
     before = {path: _read_optional(path) for path in changes}
     previous_receipt = _read_optional(receipt_path)
-    receipt = {
+    receipt: dict[str, Any] = {
         "format_version": 2,
         "timestamp": dt.datetime.now().isoformat(),
         "metadata": metadata,
@@ -952,6 +1073,14 @@ def apply_plan(
             "after_sha256": _digest(content),
         } for path, content in changes.items()],
     }
+    if previous_receipt is not None:
+        try:
+            prev_obj = json.loads(previous_receipt)
+        except Exception:
+            prev_obj = None
+        if _is_valid_v2_receipt_dict(prev_obj):
+            # 最多保留 MAX_RECEIPT_HISTORY 批（含当前批），避免旧批次失去 --undo 入口。
+            receipt["previous_receipt"] = _trim_receipt_history(prev_obj, MAX_RECEIPT_HISTORY - 2)
     changes[receipt_path] = json.dumps(receipt, ensure_ascii=False, indent=2).encode("utf-8")
     before[receipt_path] = previous_receipt
     _apply_file_states(changes, before, modes)
@@ -964,6 +1093,7 @@ def undo_last_organize(database_root: Path) -> None:
     if not receipt_path.is_file():
         raise OrganizeError(f"no {RECEIPT_FILENAME} found in {root}. Nothing to undo.")
     receipt_bytes = receipt_path.read_bytes()
+    restored_previous_receipt = False
     try:
         receipt = json.loads(receipt_bytes)
         if not isinstance(receipt, dict) or receipt.get("format_version") != 2:
@@ -994,8 +1124,14 @@ def undo_last_organize(database_root: Path) -> None:
                 modes[path] = mode
         if conflicts:
             raise OrganizeError("undo refused: files changed or missing: " + ", ".join(conflicts))
-        # 只撤销最近一次整理，不递归保存历史收据或扩大到更早批次。
-        changes[receipt_path] = None
+        prev_receipt = receipt.get("previous_receipt")
+        if prev_receipt is None:
+            changes[receipt_path] = None
+        else:
+            if not _is_valid_v2_receipt_dict(prev_receipt):
+                raise OrganizeError("invalid previous_receipt entry in receipt; no files changed.")
+            changes[receipt_path] = json.dumps(prev_receipt, ensure_ascii=False, indent=2).encode("utf-8")
+            restored_previous_receipt = True
         before[receipt_path] = receipt_bytes
     except OrganizeError:
         raise
@@ -1003,6 +1139,8 @@ def undo_last_organize(database_root: Path) -> None:
         raise OrganizeError(f"invalid receipt; no files changed: {error}") from error
     _apply_file_states(changes, before, modes)
     print(f"Undo complete! Restored previous contents of {len(changes) - 1} file path(s).")
+    if restored_previous_receipt:
+        print(f"Restored earlier batch receipt to {RECEIPT_FILENAME} (run --undo again only if you also want to undo that batch).")
 
 
 def print_sharding_diff(original: str, updated: str, path: str) -> None:

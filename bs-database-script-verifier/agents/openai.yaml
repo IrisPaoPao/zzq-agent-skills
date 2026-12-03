@@ -1,0 +1,4 @@
+interface:
+  display_name: "数据库脚本验证器"
+  short_description: "在固定验证库执行并验收 saas-database Flyway 迁移脚本"
+  default_prompt: "使用 $bs-database-script-verifier 在已核对的验证库中安全执行并验收 saas-database 迁移脚本，行业库验证 MySQL 和 Oracle，运营库仅验证 MySQL，执行后立即还原工作区配置。"

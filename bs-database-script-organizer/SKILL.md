@@ -52,6 +52,7 @@ bsq-sql-organize --undo
 | `--product-child` | 项目化业务子目录（仅用于 `07_projectized`） | `--product-child 350001_law` | 无 |
 | `--date` | 归档到 `backup/` 的备份目录日期（YYYYMMDD） | `--date 20260909` | 当天日期 |
 | `--dry-run` | 仅执行扫描、校验与方言转换，输出计划，**不修改任何文件** | `--dry-run` | 关闭 |
+| `--allow-comment-loss` | 仅在人工确认接受翻译器丢失/置空 DDL 表或列注释时显式放行（默认严格拦截） | `--allow-comment-loss` | 关闭 |
 | `--verbose`, `-v` | 输出详细计划列表与分表 YAML Unified Diff | `-v` | 关闭 |
 | `--database-root` | `saas-database` 仓库根路径 | `--database-root /path/to/saas-database` | 自动检测 |
 
@@ -70,7 +71,7 @@ bsq-sql-organize --undo
 bsq-sql-organize --platform <platform> --business <business> --version <version> --dry-run --verbose
 ```
 核对：
-1. `SqlCheckRunner` 与内置 Groovy 兼容性校验是否通过（语法规范、命名格式、分表规则；拦截自定义 Groovy 变量/赋值、多行 `notExist`/`miss*`，以及翻译后出现的 `if (null)` 或判重/SQL 条数丢失）。
+1. `SqlCheckRunner` 与内置 Groovy 兼容性校验是否通过（语法规范、命名格式、分表规则；拦截自定义 Groovy 变量/赋值、多行 `notExist`/`miss*`，以及翻译后出现的 `if (null)`、判重/SQL 条数丢失或 DDL 表/列注释丢失）。
 2. 生成的目标方言列表是否与对应 `<门类>/tool/config/sys-config.table` 一致（例如运营支撑门户仅配置 `mysql,h2`，`oracleDatabaseDirList` 为空，不应提交 `_ORACLE_` 源稿）。
 3. 编排的 Flyway 序号 `V{version}_{product}_00_{seq}__...` 是否紧跟现有序号。
 4. 归档的目标路径是否正确（`backup/<business>/[child]/<YYYYMMDD>/`）。
@@ -81,14 +82,14 @@ bsq-sql-organize --platform <platform> --business <business> --version <version>
 ```bash
 bsq-sql-organize --platform <platform> --business <business> --version <version>
 ```
-整理完成后，建议抽查至少一个目标方言产物（如 `mysql` / `tdsql`）与源稿对比，确认条件判重与核心 SQL 语句完整保留（即便 `SqlCheckRunner` 预检已通过）。
+整理完成后，建议抽查至少一个目标方言产物（如 `mysql` / `tdsql` / `oracle`）与源稿对比，核对判重逻辑、字段类型、长度及表/列注释。若因翻译器限制导致列注释变空（`COMMENT ''`）或省略 `COMMENT ON COLUMN`，默认会被拦截；仅在人工确认不影响交付且决定放行时，才可显式附加 `--allow-comment-loss`。
 
 ### 4. 出现错误或需修改时：一键撤销
 如果整理后发现脚本业务内容写错、漏加字段或需要修改：
 ```bash
 bsq-sql-organize --undo
 ```
-工具先根据 v2 收据核对全部相关文件的内容摘要和存在状态；新草稿、生成物或配置被修改、备份缺失时，列出冲突并停止，不执行部分撤销。核对通过后恢复归档前的文件内容，包括 `schema_version.sql` 的编码与换行。旧版收据缺少校验信息，不自动撤销，应保留现场并人工核对恢复。
+工具先根据 v2 收据核对全部相关文件的内容摘要和存在状态；新草稿、生成物或配置被修改、备份缺失时，列出冲突并停止，不执行部分撤销。核对通过后恢复最近一批归档前的文件内容，包括 `schema_version.sql` 的编码与换行；若存在上一批收据，会自动恢复至 `.organize_receipt.json`（每次 `--undo` 只撤销最近一批，不会自动连环撤销）。旧版收据缺少校验信息，不自动撤销，应保留现场并人工核对恢复。
 
 `--undo --dry-run` 暂不支持，组合使用会拒绝并保持文件不变，不会忽略预览参数执行撤销。
 
@@ -97,5 +98,5 @@ bsq-sql-organize --undo
 1. **先 `--dry-run` 预览**：严禁在未 `--dry-run` 验证的情况下直接执行正式整理，避免因脚本存在语法错误或序号冲突导致脏写入。
 2. **多业务防误触拦截**：未指定 `--business` 时，若检测到多个业务目录存在草稿，CLI 会主动拦截并列出业务清单，杜绝误动他人草稿。
 3. **极速批处理（Batch Mode）**：内置 Java 桥接采用单进程批处理；实际耗时受脚本数量和运行环境影响，以本次结果为准。
-4. **事务与收据保护**：文件写入与收据更新共用异常恢复边界；收据写入失败也恢复之前内容。整理成功记录 v2 `.organize_receipt.json`，撤销前检查后续修改，撤销失败尝试恢复撤销前状态。回滚失败会报告具体路径，须保留现场，不能直接重跑；这不是数据库事务，也不保证断电或强制终止时的崩溃恢复。
-5. **Groovy 转换器兼容与产物完整性拦截**：针对 `.groovy` 源稿，工具在校验和规划阶段自动拦截自定义变量/赋值与多行 `notExist`/`miss*` 写法，并在翻译完成后校验产物未出现异常 `if (null)` 且判重块与核心 SQL 条数未减少；若触发拦截，须改用转换器兼容的单行 DSL 写法后再重新整理。
+4. **事务与收据保护**：文件写入与收据更新共用异常恢复边界；收据写入失败也恢复之前内容。整理成功记录 v2 `.organize_receipt.json`，并自动链式保留最近 5 批 v2 收据，避免再次整理直接抹掉旧批次 `--undo` 入口；若根目录已存在收据，`--dry-run` 与正式整理都会输出 `[WARN]` 提示。撤销前检查后续修改，撤销失败尝试恢复撤销前状态。回滚失败会报告具体路径，须保留现场，不能直接重跑；这不是数据库事务，也不保证断电或强制终止时的崩溃恢复。
+5. **Groovy 转换器兼容与产物完整性拦截**：针对 `.groovy` 源稿，工具在校验和规划阶段自动拦截自定义变量/赋值与多行 `notExist`/`miss*` 写法，并在翻译完成后校验产物未出现异常 `if (null)`、判重块与核心 SQL 条数未减少、且 DDL 表/列注释未丢失或被置空（MySQL/TDSQL 空 `COMMENT ''`、Oracle 丢失 `COMMENT ON COLUMN`）；若触发拦截，须改用转换器兼容的单行 DSL 写法后再重新整理，或仅在人工确认后显式传 `--allow-comment-loss`。

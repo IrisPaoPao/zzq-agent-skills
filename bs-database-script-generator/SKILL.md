@@ -1,6 +1,6 @@
 ---
 name: bs-database-script-generator
-description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移脚本。覆盖 TDSQL 与 ORACLE 双版本输出、行业应用与运营支撑门户的目录与命名规则、同日序号递增、SQL 到 Groovy 幂等包装、TDSQL ↔ Oracle 方言转换。当用户在 saas-database 或 tax-database 项目中提到"生成数据库脚本""加字段""建表""删索引""导出 groovy 脚本"，或贴出 CREATE TABLE / ALTER TABLE / INSERT 等原始 SQL 让你产出 Flyway 脚本时自动使用；在其他项目中必须等用户明确提及本技能名称后才能使用。作者风格与产品特色规则均通过实时读取相邻脚本动态识别，不预设具名规则。
+description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移脚本。区分行业应用（MySQL/TDSQL 与 Oracle 双版本）和运营支撑门户（仅 MySQL，源稿使用 _TDSQL_ 命名，不生成 Oracle），覆盖目录与命名规则、同日序号递增、SQL 到 Groovy 幂等包装、TDSQL ↔ Oracle 方言转换。当用户在 saas-database 或 tax-database 项目中提到"生成数据库脚本""加字段""建表""删索引""导出 groovy 脚本"，或贴出 CREATE TABLE / ALTER TABLE / INSERT 等原始 SQL 让你产出 Flyway 脚本时自动使用；在其他项目中必须等用户明确提及本技能名称后才能使用。作者风格与产品特色规则均通过实时读取相邻脚本动态识别，不预设具名规则。
 ---
 
 # BS Database Script Generator
@@ -18,10 +18,10 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
    - 用户没说产品 → `ls 行业应用/temp/` 或 `ls 运营支撑门户/temp/` 找产品列表
    - 用户没说版本号 → 看 `行业应用/business/<product>/` 的最新版本目录
    - 该产品 / 该作者第一次接触 → 读 1–2 个相邻脚本学风格（具体方法见「相邻脚本识别」）
-3. **确认写入位置并决定文件集合。** 仅在产品 `temp/` 目录新建或修改未归档草稿。`backup/` 和 `business/` 中的脚本只可用于核对历史与学习风格，绝不能修改。若已归档脚本需要修复、补充或纠正，必须在 `temp/` 新增一对后续迁移脚本来达到目标状态。先读取 `<门类>/tool/config/sys-config.table`（例如 `行业应用/tool/config/sys-config.table` 或 `运营支撑门户/tool/config/sys-config.table`）决定需要生成的基准方言：`tdsqlDatabaseDirList` 非空才生成 `_TDSQL_`，`oracleDatabaseDirList` 非空才生成 `_ORACLE_`（如运营支撑门户 `oracleDatabaseDirList=""`，仅生成 `_TDSQL_` 源稿，不要多交 Oracle 源稿）；仓库无该配置时再回退为默认双版本并提示核对。多张表按表拆；多类操作（建表 vs 改表 vs 加索引）按操作类型拆；同一张表的多字段、多索引可以合并到一个文件，**但每个字段、每个索引各自一个 `if` 包裹**（原因见硬约束 #1）。
+3. **确认写入位置并决定文件集合。** 仅在产品 `temp/` 目录新建或修改未归档草稿。`backup/` 和 `business/` 中的脚本只可用于核对历史与学习风格，绝不能修改。若已归档脚本需要修复、补充或纠正，必须在 `temp/` 新增对应方言的后续迁移脚本来达到目标状态（行业应用通常为双版本，运营支撑门户仅新增一份 MySQL/`_TDSQL_` 源稿）。**运营支撑门户只生成 MySQL 脚本（源稿文件名按仓库约定使用 `_TDSQL_` 标识，绝不生成 `_ORACLE_` 源稿）**；行业应用再读取 `行业应用/tool/config/sys-config.table` 的 `tdsqlDatabaseDirList` / `oracleDatabaseDirList` 决定基准方言（无配置时回退默认双版本并提示核对）。多张表按表拆；多类操作（建表 vs 改表 vs 加索引）按操作类型拆；同一张表的多字段、多索引可以合并到一个文件，**但每个字段、每个索引各自一个 `if` 包裹**（原因见硬约束 #1）。
 4. **包装与转换。** 选对幂等包装（`missTable` / `missColumn` / `missIndex` / `notExist`），SQL 主体放进 `executeMultiCommand("""...""")`，并按 TDSQL ↔ Oracle 方言转换类型与约束。模板片段在 `references/scenarios.md`，方言映射在 `references/dialects.md`。
 5. **回读校验。** 按下文「快速检查清单」过一遍。
-6. **回报路径。** 在最终回复里给出生成文件的相对路径或绝对路径。除非用户明确要求验证，**不要**主动跑 `start.bat migrate`。
+6. **回报路径。** 在最终回复里给出生成文件的相对路径或绝对路径。除非用户明确要求验证，**不要**主动运行仓库的迁移启动脚本（`bin/start` / `start.bat` 启动自研 `FlywayBoot`，不接受 `migrate` / `info` 等 Flyway 子命令）；整理归档使用 `bs-database-script-organizer`，验证执行使用 `bs-database-script-verifier`。
 
 ## 确认输入
 
@@ -30,7 +30,7 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
 | 项 | 用户给定 | 能否推断 | 不确定时怎么办 |
 |---|---|---|---|
 | 产品 / 目录 | 通常会给 | 给了表名时 `grep -rl 'missTable("<table>"' 行业应用/` | 列出仓库已有产品让用户选 |
-| 数据库 | 偶尔指定 | 先查 `<门类>/tool/config/sys-config.table` 的 `tdsqlDatabaseDirList` / `oracleDatabaseDirList`；无配置时再默认双版本 | 按非空配置生成，不为空配置方言生成多余源稿 |
+| 数据库 | 偶尔指定 | 运营支撑门户只生成 MySQL（`_TDSQL_` 源稿，不生成 Oracle）；行业应用核对 `<门类>/tool/config/sys-config.table` 的 `tdsqlDatabaseDirList` / `oracleDatabaseDirList`（无配置时默认双版本） | 运营固定仅生成 `_TDSQL_`；行业按非空配置生成，不为空配置方言生成多余源稿 |
 | 版本号 | 偶尔给 | 取 `行业应用/business/<product>/` 下最新目录名 | 推断结果跟用户对一下 |
 | 作者 | 通常不给 | `git config user.name` | 推断结果跟用户对一下 |
 | 操作描述 | SQL 本身已隐含 | 看 SQL 关键词 | 直接从 SQL 摘 |
@@ -78,7 +78,7 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
   - 序号位数与目标目录现有脚本对齐（多数为两位 `01–99`）。
   - 英文描述简短可识别即可，例如 `create_table_xxx`、`alter_xxx_add_yyy`、`drop_index_xxx`。
   - 版本号方括号包裹：`[1.4.3.0]`，缺省时从 `business/<product>/` 已有版本目录推断最新或下一版本。
-  - 仅针对 `<门类>/tool/config/sys-config.table` 中配置非空的基准方言（`tdsqlDatabaseDirList` / `oracleDatabaseDirList`）生成对应源稿（如运营支撑门户仅生成 `_TDSQL_` 源稿）。
+  - 运营支撑门户只生成 MySQL 脚本，源稿文件名仍按仓库工具约定使用 `_TDSQL_` 后缀（整理后输出至 `mysql` 等目录），绝不生成 `_ORACLE_` 文件；行业应用仅针对 `行业应用/tool/config/sys-config.table` 中配置非空的基准方言（`tdsqlDatabaseDirList` / `oracleDatabaseDirList`）生成对应源稿。
 
 ## 相邻脚本识别（动态学风格，不写死）
 
@@ -130,7 +130,7 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
 
 - 回复里明确给出生成的文件路径（绝对路径或带 `行业应用/...` 的仓库相对路径）。
 - 引用仓库内文件时遵循 `AGENTS.md` 中的本地 Markdown 链接格式。
-- 不要主动执行 Flyway 命令；只有在用户明确要求验证时才跑 `start.bat info` / `start.bat migrate`。
+- 不要主动执行迁移启动脚本（`bin/start` / `start.bat` 启动自研 `FlywayBoot`，不接受 `info` / `migrate` 等 Flyway 子命令）；需要验证执行时使用 `bs-database-script-verifier`。
 
 ## 快速检查清单（生成完成前自检）
 
@@ -147,5 +147,5 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
 11. 确认本次新增文件位于目标产品的 `temp/` 目录，且 `git diff --name-only` 不包含任何 `backup/`、`business/` 或已发布迁移目录下的脚本改动。
 12. 所有 `ALTER TABLE ... MODIFY` 仅由 `!missColumn(...)` 判断列存在，不包含 `nullable(...)` 条件。
 13. 新建对象已完成表/字段/索引命名长度、关键字、布尔字段前缀和标准审计字段检查；金额字段已按目标数据库核对精度。
-14. 生成的源稿方言与 `<门类>/tool/config/sys-config.table` 一致，未为空配置方言（如运营支撑门户的 Oracle）多交源稿。
+14. 运营支撑门户仅生成 MySQL（`_TDSQL_` 源稿）、未多交 `_ORACLE_` 源稿；行业应用生成的源稿方言与 `<门类>/tool/config/sys-config.table` 一致。
 15. 无自定义 Groovy 变量声明/赋值（如 `def xxxChanged = false`），所有 `notExist(...)` / `miss*(...)` 条件参数均为单行字符串。

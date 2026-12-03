@@ -65,10 +65,83 @@ class RecoveryTests(unittest.TestCase):
         first.pop(organizer.RECEIPT_FILENAME)
         second = self.root / 'migration/second.groovy'
         organizer.apply_plan(self.root, {second: b'second'}, [], [], None, None, {})
+        # 第一次 undo 仅回退第 2 批，保留第 1 批产物并恢复第 1 批收据。
         self.undo()
-        self.assertEqual(first, self.snapshot())
+        after_first_undo = self.snapshot()
+        self.assertIn(organizer.RECEIPT_FILENAME, after_first_undo)
+        after_first_undo.pop(organizer.RECEIPT_FILENAME)
+        self.assertEqual(first, after_first_undo)
+        # 第二次 undo 继续回退第 1 批，恢复到最初状态并清理收据。
+        self.undo()
+        after_second_undo = self.snapshot()
+        self.assertNotIn(organizer.RECEIPT_FILENAME, after_second_undo)
+        self.assertEqual(
+            {
+                'temp/draft.groovy': b'draft',
+                'business/schema_version.sql': b'\xef\xbb\xbfold\r\n',
+                '行业应用/saas-sharding.yml.vm': b'',
+            },
+            after_second_undo,
+        )
         with self.assertRaises(organizer.OrganizeError):
             self.undo()
+
+    def test_receipt_chain_depth_limit(self):
+        total_batches = organizer.MAX_RECEIPT_HISTORY + 2
+        for idx in range(total_batches):
+            out = self.root / f'migration/batch_{idx}.groovy'
+            organizer.apply_plan(self.root, {out: f'b{idx}'.encode()}, [], [], None, None, {'batch': idx})
+
+        # 最多保留最近 MAX_RECEIPT_HISTORY 批收据。
+        for _ in range(organizer.MAX_RECEIPT_HISTORY):
+            self.undo()
+
+        with self.assertRaises(organizer.OrganizeError):
+            self.undo()
+
+        remaining = self.snapshot()
+        self.assertNotIn(organizer.RECEIPT_FILENAME, remaining)
+        for idx in range(total_batches - organizer.MAX_RECEIPT_HISTORY):
+            self.assertIn(f'migration/batch_{idx}.groovy', remaining)
+        for idx in range(total_batches - organizer.MAX_RECEIPT_HISTORY, total_batches):
+            self.assertNotIn(f'migration/batch_{idx}.groovy', remaining)
+
+    def test_invalid_previous_receipt_rejected(self):
+        import json
+        self.apply()
+        second = self.root / 'migration/second.groovy'
+        organizer.apply_plan(self.root, {second: b'second'}, [], [], None, None, {})
+        receipt = self.root / organizer.RECEIPT_FILENAME
+        data = json.loads(receipt.read_text())
+        data['previous_receipt'] = {'format_version': 1}
+        receipt.write_text(json.dumps(data))
+        before = self.snapshot()
+        with self.assertRaises(organizer.OrganizeError) as ctx:
+            self.undo()
+        self.assertIn('invalid previous_receipt', str(ctx.exception))
+        self.assertEqual(before, self.snapshot())
+
+    def test_cli_warns_when_existing_receipt_present(self):
+        from bs_database_script_organizer import cli
+        config_dir = self.root / '运营支撑门户/tool/config'
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / 'sys-config.table').write_text('tdsqlDatabaseDirList="mysql"\n', encoding='utf-8')
+        draft = self.root / '运营支撑门户/temp/02_value_added/2026-12-01_a_01__demo_TDSQL_[1.5.0].groovy'
+        draft.parent.mkdir(parents=True, exist_ok=True)
+        draft.write_text('SELECT 1;', encoding='utf-8')
+        self.apply()
+
+        stdout = io.StringIO()
+        with patch.object(cli, 'validate', return_value=None):
+            with patch.object(
+                organizer,
+                'execute_batch_transform',
+                side_effect=lambda tasks, _: {t['id']: ('SELECT 1;', None, False) for t in tasks},
+            ):
+                with contextlib.redirect_stdout(stdout):
+                    rc = cli.main(['--database-root', str(self.root), '--platform', 'operate', '--business', '02_value_added', '--dry-run'])
+        self.assertEqual(0, rc)
+        self.assertIn('[WARN] Existing .organize_receipt.json detected', stdout.getvalue())
 
     def test_symlink_in_receipt_target_is_rejected(self):
         self.apply()
