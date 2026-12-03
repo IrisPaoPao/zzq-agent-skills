@@ -24,7 +24,9 @@ description: 通过 bsq-k8s CLI 和 HTTP API 管理 KubeSphere、Kubernetes，�
 
 ## Java 聚合服务的版本定位
 
-业务制品经常来自 `initContainers[*].image`，主容器只运行通用 JDK。必须先 `images deployment/NAME`，按精确容器名定位业务模块；不能把 JDK tag 当作业务版本。`image --container NAME --tag TAG` 自动在普通/初始化容器中精确匹配；digest 或改仓库用 `--set NAME=完整镜像`。多个模块可重复 `--set`，一次变更同一个 Pod 模板。
+业务制品经常来自 `initContainers[*].image`，主容器只运行通用 JDK。必须先 `images deployment/NAME`，按精确容器名定位业务模块；不能把 JDK tag 当作业务版本。`image --container NAME --tag TAG` 自动在普通/初始化容器中精确匹配；改仓库或切换版本用 `--set NAME=完整镜像`。多个模块可重复 `--set`，一次变更同一个 Pod 模板。
+
+更新测试环境 `SNAPSHOT` 等可变 tag 时，**禁止**把 `@sha256:...` 摘要拼入工作负载的 `image` 字段（镜像地址带 digest 会让容器运行时忽略 `:tag`，导致后续常规 `restart` / 重新部署无法拉到新镜像）；应保持纯 `:tag` 并用 `restart` 触发重新拉取，核对实际运行版本时只看新 Pod 的 `images pod/NAME`（`runningImageID`）或 `status.initContainerStatuses[*].imageID`。仅在用户明确要求锁死不可变 digest 时，才使用 `--set NAME=完整镜像@sha256:...`。避免绕开 `bsq-k8s` 自行手写临时 PATCH 脚本；低权限账号缺少 `/apis/` 权限时直接使用 `bsq-k8s` 标准命令即可（已内置标准资源 403 回退）。
 
 聚合服务中更新一个模块会重建整个 Pod，同 Pod 的其他模块也会重启。相同 SNAPSHOT tag 的重启是否拉到新镜像取决于每个容器的 `imagePullPolicy`；不能承诺重启一定获取新制品。目标 tag 是否存在、制品是否构建成功需要另行核对；API dry-run 不验证镜像仓库。
 
