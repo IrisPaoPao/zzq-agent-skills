@@ -78,6 +78,7 @@ ln -s ~/.claude/skills-zzq/* ~/.claude/skills/
 
 | Skill | 用途 |
 |---|---|
+| [bs-grafana](./bs-grafana/) | 通过 Grafana API 按微服务报错或附件追踪 Loki 日志，并在已确认的 MySQL 数据源按名称查询单位 |
 | [bs-project-run](./bs-project-run/) | 启动、停止、重启、登录或验证由 bs-project-tools/bs-java-run 管理的本地 BS Java 服务（端口检查、token 刷新、进程/日志排查） |
 | [bs-jenkins-cli](./bs-jenkins-cli/) | 通过 bsq-jenkins CLI 触发和查看 Jenkins 构建（tax-jenkins / saas-jenkins），无需打开浏览器 |
 | [bs-jira-query](./bs-jira-query/) | 通过 bsq-jira CLI 全生命周期管理 Jira 任务（查询详情、修改状态、指派人员、编辑字段），并提供原生、免浏览器登录的附件安全下载能力 |
