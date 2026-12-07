@@ -7,7 +7,7 @@ description: 通过 Grafana HTTP API 查询 BS 微服务日志及已确认 MySQL
 
 使用 `bsq-grafana`，源代码位于 `bs-project-tools/bs-grafana-cli`。命令未安装时，从找到的源码目录执行 `pipx install -e <源码目录>`。先用 `bsq-grafana config list` 核对连接。当前已验证的 `leqi` 配置指向 `https://med.chinaebill.cn/grafana`（Grafana 9.5.8），日志源为 `Loki`，`tax_base_agency` 对应 MySQL 数据源「乐享云」，配置库为 `lexiangyun`。其他实例或环境先核对映射。配置字段以 `bsq-grafana config add --help` 为准。
 
-认证优先从本机私有环境读取 `GRAFANA_TOKEN`。已有授权账号可用 `--user` 走 Grafana 正常登录，密码在终端无回显输入。凭据不进命令行、文件或输出。已知 Loki UID 时可用 `--loki-uid` 直接查询，避免依赖组织级数据源列表权限。
+直接运行 `bsq-grafana --profile <配置名> …`。CLI 会使用已注入的 `GRAFANA_TOKEN`，否则在 macOS 读取和该配置、实例地址绑定的钥匙串凭据并自动登录。首次配置钥匙串时，在终端用 `bsq-grafana --profile <配置名> --user <账号> auth setup` 无回显地输入密码。只有 CLI 明确报认证缺失时才需要补配置。一次性登录还可以显式使用 `--user` 和由私有管道供给的 `--password-stdin`。凭据不进命令参数、明文配置或查询输出。已知 Loki UID 时可用 `--loki-uid` 直接查询，避免依赖组织级数据源列表权限。
 
 ## 日志排查
 
