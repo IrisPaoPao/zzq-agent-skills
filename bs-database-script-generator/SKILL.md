@@ -149,3 +149,5 @@ description: 在 saas-database / tax-database 仓库生成 Groovy Flyway 迁移�
 13. 新建对象已完成表/字段/索引命名长度、关键字、布尔字段前缀和标准审计字段检查；金额字段已按目标数据库核对精度。
 14. 运营支撑门户仅生成 MySQL（`_TDSQL_` 源稿）、未多交 `_ORACLE_` 源稿；行业应用生成的源稿方言与 `<门类>/tool/config/sys-config.table` 一致。
 15. 无自定义 Groovy 变量声明/赋值（如 `def xxxChanged = false`），所有 `notExist(...)` / `miss*(...)` 条件参数均为单行字符串。
+16. Oracle `CHAR(n)` 仅用于长度已确认的定长业务值；其他情况使用 `VARCHAR2`，避免尾部空格影响比较和查询。
+17. Oracle `VARCHAR2` 转 `DATE` 前已确认现有值可按明确格式转换，并通过显式数据转换完成迁移，没有直接修改列类型的假设。

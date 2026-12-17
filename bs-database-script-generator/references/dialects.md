@@ -21,6 +21,8 @@
 | `blob` / `longblob`                | `BLOB`                       |                                                   |
 | `json`                             | `VARCHAR2(4000)` 或 `CLOB`   | 仓库没有 JSON 列，按字符串存                      |
 
+Oracle 的 `CHAR(n)` 会按声明长度补齐存储值。仅当业务值长度固定且长度已确认时使用 `CHAR`，否则使用 `VARCHAR2`，避免尾部空格影响比较和查询。
+
 ## DDL 语法差异
 
 | 操作                  | TDSQL                                                              | Oracle                                                                                  |
@@ -36,6 +38,8 @@
 | 删唯一约束            | `ALTER TABLE t DROP INDEX uk_x`                                    | `ALTER TABLE t DROP CONSTRAINT uk_x`                                                    |
 | 表注释                | 行内 `COMMENT = '..'`                                              | 表外 `COMMENT ON TABLE t IS '..'`                                                       |
 | 列注释                | 字段定义后 `COMMENT '..'`                                          | 表外 `COMMENT ON COLUMN t.c IS '..'`                                                    |
+
+Oracle 不应将 `VARCHAR2` 列直接 `MODIFY` 为 `DATE`。需要先确认现存值可按明确格式解析，再通过显式数据转换和后续结构变更完成迁移；生成脚本时不得假设所有历史值都可直接转换。
 
 ## Oracle 表空间约定
 
