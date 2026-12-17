@@ -115,15 +115,7 @@ WHERE code = '<目标>' OR name = '<目标>';
 
 **原因**：脚本生成时没考虑现有数据的 padding 习惯，导致格式不一致。
 
-**预防**：用 4 位 padded 格式（`F + 4 位数字`），与库里大多数记录一致：
-
-```sql
-SELECT CONCAT('F', LPAD(MAX(CAST(SUBSTRING(function_code, 2) AS UNSIGNED)) + 1, 4, '0'))
-FROM auth_temp_function
-WHERE function_code REGEXP '^F[0-9]{4}$';
-```
-
-上面只看 4 位的示例来自历史教训；实际生成前以 `SKILL.md` 里的全局 max 查询规则为准。
+**预防**：数字部分至少四位，超过四位保留全部有效数字。按 Step 5 查全表，不能只查四位或固定用四位 LPAD 截断长编号。
 
 ## Case 9: function_code 错位（取了 F2106 而真实 max 是 F3670）
 
@@ -135,7 +127,7 @@ WHERE function_code REGEXP '^F[0-9]{4}$';
 
 ```sql
 -- ✅ 全局扫描
-SELECT CONCAT('F', LPAD(MAX(CAST(SUBSTRING(function_code, 2) AS UNSIGNED)) + 1, 4, '0'))
+SELECT CAST(COALESCE(MAX(CAST(SUBSTRING(function_code, 2) AS UNSIGNED)), 0) AS CHAR) AS max_fcode_number
 FROM auth_temp_function
 WHERE function_code REGEXP '^F[0-9]+$';
 ```
@@ -178,3 +170,45 @@ VALUES
 
 **唯一不写 permission 的情况**：`auth_temp_function` 顶层的根分类，且这个根分类没有任何模板挂它。这种情况罕见，普通新增菜单不会遇到。
 
+
+## Case 11
+
+### YLZHXT-33616 对账执行日志的父级与角色漏查
+
+以下迁移号、编号、模板数量和角色仅描述本案。其他任务按实际配置和授权范围核对。
+
+- 650 新增功能时挂到“收费自定义查询”。652 修正四套模板的菜单位置和产品包绑定并更新版本后，功能库仍然错位。653 才将功能库父级改为“运维管理”，与“日结执行日志”同级，沿用 `F210923`。
+- 四套模板各有菜单和三个功能项，角色绑定仍为零。654 经确认只补各模板单位管理员（`001`），保留其他角色授权，四套应用模板版本分别递增。检查功能项数量无法发现此类漏授权。
+- 固定 MySQL 验证库与页面实际使用的开发运营库不同。后者缺整版基线，经确认只补跑 650、652、653，再单独执行 654。已回查迁移入账、四条绑定和版本增量。目标租户同步结果和账号可见性仍需分别核实。
+
+### 两层父级只读复查
+
+按主文档的查询约定分别执行。先确认目标与参照的功能 ID，再逐模板对照。使用左连接保留父级缺失的记录，结果缺少目标或参照时单独标记。新建前仅查参照，新增后再查两者。
+
+```sql
+SELECT CAST(f.rec_id AS CHAR) AS function_id, f.name, f.function_code,
+       CAST(f.parent_id AS CHAR) AS parent_id, d.name AS parent_name
+FROM auth_temp_function f
+LEFT JOIN auth_temp_function d ON d.rec_id = f.parent_id
+WHERE f.rec_id IN (<目标功能ID>, <参照功能ID>);
+
+SELECT CAST(a.rec_id AS CHAR) AS app_id, a.code AS app_code,
+       CAST(m.function_id AS CHAR) AS function_id, CAST(m.rec_id AS CHAR) AS permission_id,
+       m.name, CAST(m.parent_id AS CHAR) AS parent_id, d.name AS parent_name
+FROM auth_temp_application a
+JOIN auth_temp_permission m ON m.app_id = a.rec_id
+LEFT JOIN auth_temp_permission d ON d.app_id = m.app_id AND d.rec_id = m.parent_id
+WHERE a.rec_id = <模板ID> AND m.function_id IN (<目标功能ID>, <参照功能ID>);
+```
+
+### 回归核对
+
+| 输入场景 | 预期判断 |
+|---|---|
+| 全表最大 F9999，待执行脚本占用 F10000 | 新增候选 F10001，执行前复核占用 |
+| 迁移已入账，模板位置正确，仅功能库父级错误 | 后续迁移保留 ID 和编号，修正功能父级，检查功能模板版本 |
+| 两套模板有相同角色编码，只有一套缺绑定 | 分别查角色 ID，仅补缺失组合并递增该应用模板版本，保留其他角色 |
+| 仅授权目标租户，运营页面与验证库不同 | 不改模板角色，分库核对基线和入账，未复测账号时不得判定可见 |
+| 只说“挂一套”或“与参照同级” | 先查候选并询问具体模板，确认前不生成最终脚本 |
+| 明确只挂模板乙，三个功能项均挂载 | 乙映射到 i=1，三条功能项映射，不出现其他模板的删除、插入或版本更新 |
+| 明确沿用参照菜单的两套模板 | 查实两套挂载关系后按清单生成，独立确认角色授权 |

@@ -1,5 +1,7 @@
 # SQL 脚本模板
 
+新增 TDSQL 菜单以 [标准 Groovy 模板](insert_AUTH_TEMP_FUNCTION_TDSQL_template.groovy) 为准。下文辅助说明 SQL 占位符。生成前按 [主流程](../SKILL.md) 核对删除范围和授权组合，勿直接执行案例。
+
 ## 完整模板（KSYTCommon 单模板，叶子功能，单角色绑定）
 
 ```sql
@@ -38,7 +40,7 @@ INSERT INTO `auth_temp_permission`
 VALUES
 ({permId}, '{菜单名}', b'1', {父permId}, 0, {permission显示顺序}, {app_id}, b'0', {funcId}, b'1', '0', b'1', '1', NULL, '{now}', '1', NULL, '{now}', 1, b'0', NULL, b'0');
 
--- 5. auth_temp_group_permission 角色菜单关系
+-- 5. auth_temp_group_permission 角色菜单关系（仅明确随模板授权时）
 INSERT INTO `auth_temp_group_permission`
 (`rec_id`, `group_id`, `permission_id`, `rec_created_by`, `rec_created_org`, `rec_created_time`, `rec_modified_by`, `rec_modified_org`, `rec_modified_time`, `rec_version`)
 VALUES
@@ -80,7 +82,7 @@ VALUES
 
 ## 多模板扩展模板
 
-每个额外模板要追加：
+先按主流程 Step 2.1 确认挂载清单。只有一套时跳过本节，多套时仅对清单中的其余模板按缺失关系追加。角色绑定仅适用于明确随模板授权的角色，租户单独授权时跳过：
 
 ```sql
 -- 追加 application_function（每模板一条）
@@ -89,7 +91,7 @@ INSERT INTO `auth_temp_application_function` (...) VALUES ({新appFuncId}, {另�
 -- 追加 permission（每模板一条，parent_id 不同）
 INSERT INTO `auth_temp_permission` (...) VALUES ({新permId}, '{菜单名}', b'1', {该模板下的父permId}, 0, {该模板下的显示顺序}, {另一app_id}, ...);
 
--- 追加 group_permission（每模板一条，绑该模板下的单位管理员）
+-- 追加 group_permission（每个已确认的菜单与角色组合一条）
 INSERT INTO `auth_temp_group_permission` (...) VALUES ({新gpId}, {该模板的group_id}, {新permId}, ...);
 
 -- 如发布约定要求，追加该受影响模板的版本更新
