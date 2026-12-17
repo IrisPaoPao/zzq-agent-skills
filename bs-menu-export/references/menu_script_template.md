@@ -101,7 +101,7 @@ INSERT INTO `auth_temp_group_permission`(`rec_id`, `group_id`, `permission_id`, 
     println("table auth_temp_group_permission exist permission_id = 6597847327540882846 and group_id = 5669102018905974834");
 }
 
-// 更新应用模板、功能模板版本号，必须添加
+// 以下版本更新仅为示例。模板版本与全局功能版本必须分别判定，删除不适用的更新语句后再生成脚本
 if(!notExist("SELECT * FROM auth_temp_application WHERE rec_id =?", ["5669102018905974829"])){
     executeMultiCommand("""
 update auth_temp_application set template_version=template_version+0.01 where rec_id=5669102018905974829;

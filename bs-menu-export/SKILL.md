@@ -15,7 +15,7 @@ description: 医疗费用系统菜单脚本导出技能。根据菜单名称查�
 usql -X -w -q -J -v ON_ERROR_STOP=1 '<已核对连接名>' -f '<单条查询.sql的绝对路径>'
 ```
 
-以下 SQL 展示业务关系；执行前展开 `SELECT *` 的实际列，将要复用的主键和外键列显式转为字符串。为便于分别解析 JSON，多个 SELECT 示例分别调用；执行前在 SQL 中按目标方言添加合理行数限制。
+以下 SQL 展示业务关系；执行前先查询目标库列定义并确认表、列及关联键存在，再展开 `SELECT *` 的实际列，将要复用的主键和外键列显式转为字符串。为便于分别解析 JSON，多个 SELECT 示例分别调用；执行前在 SQL 中按目标方言添加合理行数限制。示例中的关联键仅在目标库列定义确认一致后使用。
 
 雪花 ID 查询为字符串，避免 JSON 数字经 JavaScript 解析后失真。MySQL 使用 `CAST(rec_id AS CHAR)`；其他方言遵循公共查询 Skill。凭据使用 usql 原生私有配置（权限 0600）；不输出配置内容，不把带凭据的连接串放入命令行。
 
@@ -64,9 +64,34 @@ SELECT * FROM auth_temp_function_item WHERE function_id = {function_id};
 -- 菜单功能项关系
 SELECT pi.*, tf.name as function_item_name
 FROM auth_temp_permission_item pi
-LEFT JOIN auth_temp_function_item tf ON pi.function_item_id = tf.rec_id
+LEFT JOIN auth_temp_function_item tf ON pi.function_id = tf.rec_id
 WHERE pi.permission_id IN (SELECT rec_id FROM auth_temp_permission WHERE function_id = {function_id});
 ```
+
+目标库若确认 `auth_temp_permission_item.function_id` 关联 `auth_temp_function_item.rec_id`，应使用该键查询功能项，不能假定存在 `function_item_id` 列。不同库先依据实际列定义和数据关系调整查询，列不存在时不要继续照抄示例。
+
+导出结果必须分别列出产品归属、具体产品包绑定、模板挂载和角色授权。产品包清单至少包含实际在用的产品包编码和 ID，并检查 `oper_res_product_function`、`oper_res_product_function_item` 中功能及功能项的关联记录，避免只导出模板菜单而遗漏产品包入口。多个模板共用同一产品包时按实际关联键列出绑定，不重复推导或重复造关系。
+
+产品包关系查询先核对目标库列定义与在用状态字典。常见结构中 `oper_res_product.rec_id` 为产品 ID，`product_code` 为产品包编码；功能绑定键为 `oper_res_product_function.product_id + function_id`，功能项绑定键为 `oper_res_product_function_item.product_id + function_id + function_item_id`。
+
+```sql
+-- 功能及其产品包
+SELECT CAST(p.rec_id AS CHAR) AS product_id, p.product_code, p.product_name,
+       p.product_release_state, CAST(pf.function_id AS CHAR) AS function_id, pf.function_code
+FROM oper_res_product p
+JOIN oper_res_product_function pf ON pf.product_id = p.rec_id
+WHERE pf.function_id = {function_id};
+
+-- 功能项及其产品包
+SELECT CAST(p.rec_id AS CHAR) AS product_id, p.product_code, p.product_name,
+       CAST(pfi.function_id AS CHAR) AS function_id,
+       CAST(pfi.function_item_id AS CHAR) AS function_item_id
+FROM oper_res_product p
+JOIN oper_res_product_function_item pfi ON pfi.product_id = p.rec_id
+WHERE pfi.function_id = {function_id};
+```
+
+执行前按元数据调整方言及字段；不得猜测 `product_release_state` 的在用值。若目标库关系键不同，以实际定义和关联数据为准，重复检查使用业务关系键而不是单独比较关系行 `rec_id`。
 
 ### Step 3: 生成脚本
 
@@ -81,10 +106,13 @@ WHERE pi.permission_id IN (SELECT rec_id FROM auth_temp_permission WHERE functio
 1. `auth_temp_function` — 功能模板
 2. `auth_temp_function_item` — 功能项（通常无数据）
 3. `auth_temp_function_product` — 功能归属（4.5.2.0+版本）
-4. `auth_temp_application_function` — 模板功能关系
-5. `auth_temp_permission` — 模板菜单
-6. `auth_temp_permission_item` — 菜单功能项关系（通常无数据）
-7. `auth_temp_group_permission` — 角色菜单关系
+4. `oper_res_product` — 产品包主数据（编码、ID、状态）
+5. `oper_res_product_function` — 产品包与功能绑定
+6. `oper_res_product_function_item` — 产品包与功能项绑定
+7. `auth_temp_application_function` — 模板功能关系
+8. `auth_temp_permission` — 模板菜单
+9. `auth_temp_permission_item` — 菜单功能项关系（通常无数据）
+10. `auth_temp_group_permission` — 角色菜单关系
 
 ### 脚本格式与重复执行
 
@@ -96,12 +124,12 @@ WHERE pi.permission_id IN (SELECT rec_id FROM auth_temp_permission WHERE functio
 
 - 关系表的重复判断使用实际业务唯一键，例如 `app_id + function_id`；不要只按导出记录的 `rec_id` 判断关系不存在。
 - 源库的 `app_id`、父节点、角色和功能 ID 不保证在目标库相同。跨环境导入须核对目标映射；没有目标核对时明确脚本前置条件，不擅自创造映射或覆盖已有菜单。
-- 有菜单变更时更新受影响的应用模板版本；全局功能模板版本一次交付更新一次，不能按每个模板重复增加。
+- 模板版本与全局功能版本分别判断：仅对实际受影响且按同类迁移发布约定需要同步的模板递增模板版本；全局功能/功能项变更按发布约定需要发布时，全局功能版本一次交付最多更新一次。产品包绑定变更本身不自动推出两者都递增。
 - 字节、NULL、时间与字符串按目标方言和真实列定义序列化。查询中的 `app_name` 等辅助展示列不写入业务表。
 
 ### 脚本存放路径
 
-默认保存到 `.mixed/deliverables/yyyy-MM-dd/`；用户指定迁移仓库时按该仓库草稿目录规则保存 `.groovy`，不修改已发布迁移。
+默认按当前工作区 `AGENTS.md` 保存到工作区根目录的 `.mixed/deliverables/<任务目录>/`，聚合工作区使用聚合根目录并复用已有任务目录。用户指定迁移仓库时按该仓库草稿目录规则保存 `.groovy`，已发布迁移作为只读参考。
 
 ## 参考
 

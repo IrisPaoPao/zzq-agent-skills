@@ -57,14 +57,14 @@ function_id = ts * 10**9 + 100001    # 1781593176000100001
 
 **原因**：忘了 `UPDATE auth_temp_application SET template_version = template_version + 0.01`。这个版本号是产品端轮询同步的触发条件，不更新就永不同步。
 
-**预防**：每个脚本末尾必须有：
+**预防**：先按本次变更类型和同类迁移确认需要更新的版本。若模板版本需要更新，每个受影响模板更新一次；全局功能版本仅在全局功能/功能项变化按发布约定需要发布时更新一次。不能把这个案例泛化为每种产品包或模板关系变更都必须更新两种版本。
 
 ```sql
 UPDATE auth_temp_application SET template_version = template_version + 0.01 WHERE rec_id = <每个app_id>;
 UPDATE auth_temp_function_version SET template_version = template_version + 0.01;
 ```
 
-第一行**每个模板都要执行一次**（不能省）。第二行只需一次。
+第一行仅对确认需要同步的受影响模板执行。第二行仅在确认需要发布全局功能/功能项变化时执行一次。
 
 ## Case 5: bit 字段写错（写 0/1 字面量）
 

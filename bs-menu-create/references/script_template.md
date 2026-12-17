@@ -44,10 +44,13 @@ INSERT INTO `auth_temp_group_permission`
 VALUES
 ({gpId}, {groupId}, {permId}, '1', NULL, '{now}', '1', NULL, '{now}', 1);
 
--- 6. 升级版本号（必须，否则模板不会同步到产品端）
+-- 6. 模板版本与全局功能版本分别判断，仅加入确认需要的更新语句
+-- 以下两条是可选示例，不默认成对执行
 UPDATE auth_temp_application SET template_version = template_version + 0.01 WHERE rec_id = {app_id};
 UPDATE auth_temp_function_version SET template_version = template_version + 0.01;
 ```
+
+模板版本和全局功能版本须分别判定是否更新。仅受影响且按约定需同步的模板更新模板版本；全局功能或功能项变化按约定需要发布时，全局功能版本一次更新一次。产品包绑定变化本身不自动要求两者都递增。
 
 ## 分类菜单（category）模板
 
@@ -89,7 +92,7 @@ INSERT INTO `auth_temp_permission` (...) VALUES ({新permId}, '{菜单名}', b'1
 -- 追加 group_permission（每模板一条，绑该模板下的单位管理员）
 INSERT INTO `auth_temp_group_permission` (...) VALUES ({新gpId}, {该模板的group_id}, {新permId}, ...);
 
--- 追加版本号更新（每模板一行）
+-- 如发布约定要求，追加该受影响模板的版本更新
 UPDATE auth_temp_application SET template_version = template_version + 0.01 WHERE rec_id = {另一app_id};
 ```
 

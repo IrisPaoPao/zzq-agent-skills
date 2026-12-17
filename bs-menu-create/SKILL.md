@@ -72,12 +72,50 @@ WHERE code = '<目标code>' OR name = '<目标名称>';
 | 表 | 叶子菜单 (function) | 分类菜单 (category) |
 |----|--------------------|---------------------|
 | auth_temp_function | ✅ 必须 | ✅ 必须 |
-| auth_temp_function_product | ✅ 必须 | ⚠️ 看产品归属，常省略 |
+| auth_temp_function_product | 按产品归属核对后决定 | 按产品归属核对后决定 |
 | auth_temp_application_function | ✅ 必须（每个模板一条）| ✅ 必须（每个模板一条）|
 | **auth_temp_permission** | **✅ 必须（每个模板一条）** | **✅ 必须（每个模板一条）⚠️ 极易漏！** |
-| auth_temp_function_item | 可选（用户给按钮列表才生成）| ❌ 不生成 |
-| auth_temp_permission_item | 可选（同 function_item）| ❌ 不生成 |
-| auth_temp_group_permission | ✅ 必须 | ⚠️ 通常不绑角色，省略 |
+| auth_temp_function_item | 按目标功能项生成或复用 | ❌ 不生成 |
+| auth_temp_permission_item | 有功能项且需要菜单权限映射时按模板挂载 | ❌ 不生成 |
+| auth_temp_group_permission | 仅在用户明确授权角色范围时生成 | 仅在用户明确授权角色范围时生成 |
+
+菜单相关范围必须拆成四项核对，不能相互推断：
+
+1. **产品归属**：查 `auth_temp_function_product`，确认功能是否归属产品。
+2. **产品包绑定**：另查 `oper_res_product_function` 与 `oper_res_product_function_item`，确认运营库中实际在用的产品包编码、ID，以及功能和功能项分别绑定关系。先核对目标库表结构和关联键。多个模板共用同一产品包时，按实际关联键对每个功能和功能项只建立所需的一条关系，不按模板重复造关系。
+3. **模板挂载**：查 `auth_temp_application_function` 与 `auth_temp_permission`，逐模板核对挂载和菜单层级。
+4. **角色授权**：仅按用户明确给出的授权范围处理 `auth_temp_group_permission`。叶子菜单也不例外，未指定角色时不自动绑定；如既有需求材料写着“叶子必绑角色”，应将其视作待确认的授权范围，不据此擅自扩大授权。
+
+产品归属不代表已绑定具体产品包，模板挂载也不代表已有产品包入口。导出或编写迁移时分别列出产品、产品包、模板和角色结果。
+
+产品包查询先通过目标库元数据确认字段，再按已核对的关系键查询。常见结构中 `oper_res_product.rec_id` 是产品 ID，`product_code` 是产品包编码；`oper_res_product_function` 以 `product_id + function_id` 关联功能，`oper_res_product_function_item` 以 `product_id + function_id + function_item_id` 关联功能项。状态字段及“在用”取值须按目标库字典或实际数据解释，不硬编码猜测。
+
+```sql
+-- 某功能绑定的产品包及功能关系
+SELECT CAST(p.rec_id AS CHAR) AS product_id, p.product_code, p.product_name,
+       p.product_release_state, CAST(pf.function_id AS CHAR) AS function_id, pf.function_code
+FROM oper_res_product p
+JOIN oper_res_product_function pf ON pf.product_id = p.rec_id
+WHERE pf.function_id = <function_id>;
+
+-- 某功能项绑定的产品包关系
+SELECT CAST(p.rec_id AS CHAR) AS product_id, p.product_code, p.product_name,
+       CAST(pfi.function_id AS CHAR) AS function_id,
+       CAST(pfi.function_item_id AS CHAR) AS function_item_id
+FROM oper_res_product p
+JOIN oper_res_product_function_item pfi ON pfi.product_id = p.rec_id
+WHERE pfi.function_id = <function_id>
+  AND pfi.function_item_id = <function_item_id>;
+```
+
+不同目标库若列名、方言或关联键不同，先按元数据与样例记录调整查询。核对是否已有绑定时使用已确认的业务关系键，不以关系行 `rec_id` 单独判断。
+
+### 新建、移动与增加模板入口
+
+- **新建功能**：仅在目标功能确实不存在时创建功能和所需关系。
+- **同模板移动已有菜单**：复用原 `auth_temp_function`、`auth_temp_permission` 的 ID 及既有权限关联，只更新经核对需要变化的位置字段。迁移中不得删除重建菜单或更换 ID。
+- **给其他模板增加入口**：复用已有功能及功能项，在目标模板分别新建 `auth_temp_application_function`、`auth_temp_permission` 和所需 `auth_temp_permission_item`，沿目标模板现有父级与字段规则挂载。全局功能及功能项和产品包关系仅在缺失时补齐，不因多模板重复插入。
+- **已有迁移已归档**：不得改写已发布迁移。新增后续迁移，明确依赖已有功能 ID，并核对迁移执行顺序及目标库现状。
 
 **为什么分类菜单也要 permission**：前端菜单树是从 `auth_temp_permission` 渲染的，而不是 `auth_temp_function`。如果只插 function 不插 permission，菜单树会断层——用户在前端看不到这个分类节点，子菜单也"挂不上"。`auth_temp_function` 是模板抽象层，`auth_temp_permission` 才是真实渲染层。**写脚本时必须显式问自己：分类菜单的 permission 行写了吗？**
 
@@ -116,7 +154,7 @@ SELECT * FROM auth_temp_group_permission WHERE permission_id IN (SELECT rec_id F
 - 用户要求“与 Y 同级”：父功能为 Y 的 `parent_id`，不因 Y 或新菜单是分类节点而改为子级。
 - 参照菜单只提供字段风格，不能替代用户指定的层级关系。每个应用模板的父 permission 必须分别查出，不能把 function ID 当成 permission ID。
 
-**display_sort 的判定**：
+**display_sort 的判定**：仅当用户要求末尾追加时，才使用同级最大值加一。
 
 ```sql
 -- function 表
@@ -127,6 +165,8 @@ WHERE parent_id = <目标父级>;
 SELECT COALESCE(MAX(display_sort), 0) + 1 FROM auth_temp_permission
 WHERE parent_id = <permission父级> AND app_id = <目标app_id>;
 ```
+
+用户要求插入现有菜单之间时，不用 `MAX+1`。查询目标模板的同级菜单和实际排序字段，核对重复排序值、列精度/取值范围及页面实际排序规则，再按该规则确定新值。若产品表记录顺序与截图不同，先确认采用哪项作为验收依据。模板版本仅对实际受影响且按发布约定需同步的模板递增；全局功能版本仅在全局功能/功能项变化按约定需要发布时递增。同一批全局功能版本最多递增一次。产品包关系变化本身不自动推出模板版本或全局功能版本都要递增。
 
 ### Step 4：生成并核对主键
 
@@ -162,22 +202,22 @@ WHERE function_code REGEXP '^F[0-9]+$';
 
 ### Step 6：生成最终脚本（纯 SQL）
 
-输出路径：`.mixed/deliverables/yyyy-MM-dd/{菜单名称}_菜单脚本.sql`
+输出路径遵循当前工作区 `AGENTS.md`，使用工作区根目录的 `.mixed/deliverables/<任务目录>/{菜单名称}_菜单脚本.sql`。聚合工作区使用聚合根目录，并复用已有任务目录。
 
 模板见 [references/script_template.md](references/script_template.md)。关键点：
 
 1. **字节字段** 用 `b'0'` / `b'1'`（不是 0/1 也不是 false/true）
 2. **NULL 字段** 显式写 `NULL`，不省略
 3. **不要包 Groovy `notExist()` / `executeMultiCommand`**，除非用户明确说要 Flyway 风格
-4. **顺序很重要**：function → function_item（如有）→ function_product → application_function → permission → permission_item → group_permission → 版本号更新
-5. **末尾必须有版本号 +0.01**，否则模板永远不会同步到产品端
+4. **顺序很重要**：`auth_temp_function` → `auth_temp_function_item`（如有）→ `auth_temp_function_product`（按产品归属需要时）→ `oper_res_product_function` / `oper_res_product_function_item`（按产品包绑定需要时）→ `auth_temp_application_function` → `auth_temp_permission` → `auth_temp_permission_item` → `auth_temp_group_permission`（仅明确授权时）→ 经判定需要的版本更新
+5. 模板版本与全局功能版本分别判断是否需要更新；按变更类型和同类迁移确认，避免由产品包关系变化自动推导两者都递增。
 
 ```sql
 UPDATE auth_temp_application SET template_version = template_version + 0.01 WHERE rec_id = <app_id>;
 UPDATE auth_temp_function_version SET template_version = template_version + 0.01;
 ```
 
-每个 app_id（每个模板）都要执行一次第一行，第二行只需一次。
+若经同类迁移核对确认需要递增模板版本，则每个受影响 app_id 更新一次；全局功能版本只有在全局功能/功能项变更按发布约定需要更新时递增一次。
 
 ### Step 7：交付与提示
 
@@ -226,14 +266,14 @@ SELECT rec_id FROM auth_temp_group WHERE app_id = <模板app_id> AND code = '001
 
 ## 多模板支持
 
-新菜单常常要同步到多个应用模板（KSYTCommon / PT0001 / PT0081 / CSYTHCommon）。**每个模板都要重复**：
+新菜单常常要同步到多个应用模板（KSYTCommon / PT0001 / PT0081 / CSYTHCommon）。每个目标模板分别处理：
 
 - 一条 `auth_temp_application_function`
 - 一条 `auth_temp_permission`（parent_id 在每个模板下不同，要分别查）
-- 一条或多条 `auth_temp_group_permission`
-- 一条版本号更新
+- 仅在用户明确授权时建立所需 `auth_temp_group_permission`
+- 按变更影响和发布约定判断是否更新该模板版本
 
-`auth_temp_function` 和 `auth_temp_function_product` 全局只一条。
+`auth_temp_function` 和 `auth_temp_function_product` 全局只一条。产品包关系也按实际产品包及其业务关联键核对，不按模板数重复插入。全局功能版本是否更新按本次全局功能/功能项变化及同类迁移约定单独判断。
 
 以下仅示例查询模板候选；用户未指定且不能从上下文唯一确定时询问，不默认写入全部模板：
 
@@ -246,16 +286,18 @@ WHERE code IN ('KSYTCommon','PT0001','PT0081','CSYTHCommon');
 
 执行前依次确认：
 
-1. ✅ 已用 usql 查过目标 code 不存在；若存在已生成 DUPLICATE_REPORT.md（不是 SQL 文件）
-2. ✅ 已找到参照功能并 dump 它的 5 表数据
+1. ✅ 已用 usql 查过目标 code；已判定是新建、同模板移动、还是为其他模板增加入口；若冲突已生成 DUPLICATE_REPORT.md（不是 SQL 文件）
+2. ✅ 已查参照功能及适用的产品归属、产品包、模板、菜单、功能项和角色关系，且按四项范围分别核对
 3. ✅ parent_id 符合用户要求的“子级/同级”关系，各模板父 permission 已核对
-4. ✅ display_sort 取的是同级 max+1（function 和 permission 分别算，permission 还要按 app_id 拆）
+4. ✅ 排序按末尾追加或指定插入分别核对；插入已检查并列、字段精度和页面排序规则
 5. ✅ function_code 取的是 F + (max+1) padded，**SELECT MAX 时未加 WHERE 限制**
 6. ✅ 主键来自项目 ID 机制，类型与占用情况已核对
 7. ✅ bit 字段用 `b'0'/b'1'`，NULL 显式写
 8. ✅ **分类菜单也写了 auth_temp_permission 行**（最容易漏！）
-9. ✅ 末尾有版本号 +0.01（每个 app_id 一行）
+9. ✅ 产品归属、产品包绑定、模板挂载、角色授权分别核实；版本递增已按同类迁移确认并去重
 10. ✅ 已告诉用户脚本路径，不擅自执行写入
+
+回归核对可使用湖南职防“对账执行日志”案例：覆盖四个模板和三个实际产品包，其中两个模板共用同一个包；确认移动时保留旧菜单 ID，目标菜单顺序符合已确认依据，功能项关系正确，并按同类迁移验证模板/全局功能版本递增。产品包、模板和角色关联分别验收。
 
 ## 失败案例（务必避免）
 
