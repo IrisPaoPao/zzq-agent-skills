@@ -1,9 +1,11 @@
 ---
 name: bs-grafana
-description: 通过 Grafana HTTP API 查询 BS 微服务日志及已确认 MySQL 数据源中的单位名称。用于根据日志附件追踪下游、按服务和功能描述定位报错，以及查询 tax_base_agency 中名称包含指定关键词的单位。
+description: 仅在用户显式调用 bs-grafana 排查数电票项目的现场问题时使用。通过 Grafana HTTP API 按执行时间、traceId 或报错线索查询微服务日志，必要时从已确认的 MySQL 数据源核对单位名称。
 ---
 
 # Grafana 日志与单位查询
+
+仅当用户在聊天中通过技能选择器艾特本技能，或使用 `$bs-grafana` 显式调用，并且任务属于数电票项目现场问题排查时，才执行本技能。显式调用即为本次使用的确认。
 
 使用 `bsq-grafana`，源代码位于 `bs-project-tools/bs-grafana-cli`。命令未安装时，从找到的源码目录执行 `pipx install -e <源码目录>`。先用 `bsq-grafana config list` 核对连接。当前已验证的 `leqi` 配置指向 `https://med.chinaebill.cn/grafana`（Grafana 9.5.8），日志源为 `Loki`，`tax_base_agency` 对应 MySQL 数据源「乐享云」，配置库为 `lexiangyun`。其他实例或环境先核对映射。配置字段以 `bsq-grafana config add --help` 为准。
 
@@ -22,7 +24,7 @@ bsq-grafana --profile leqi logs --service third-rpa --contains '<TID>' --start '
 
 ## 按名称查单位
 
-用户直接给出单位名称片段时，可以独立查询。`agencies` 只查询已确认数据源的 `tax_base_agency.agency_name`，按字面包含名称片段匹配。返回数据源、库名及所有读到的名称。需要其他表、字段或环境时，使用 `bs-database-query` 核对业务库与表归属。
+排查数电票项目的现场问题时，用户直接给出单位名称片段即可查询。`agencies` 只查询已确认数据源的 `tax_base_agency.agency_name`，按字面包含名称片段匹配。返回数据源、库名及所有读到的名称。需要其他表、字段或环境时，使用 `bs-database-query` 核对业务库与表归属。
 
 ```bash
 bsq-grafana --profile leqi agencies --name 旺旺
