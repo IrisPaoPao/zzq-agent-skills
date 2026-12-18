@@ -3,7 +3,7 @@
 // ${author}
 
 // 生成前替换全部占位符，禁止直接执行。示例含四套模板、三个功能项，每套一个角色，按实际范围增减。
-// 按 SKILL.md Step 2.1 确认具体模板。只给数量时先查候选再询问，范围未定不生成最终脚本。
+// 按 SKILL.md 的“确认应用模板”核对具体模板。只给数量时先查候选再询问，范围未定不生成最终脚本。
 // N 为确认的模板数，M 为功能项数。单模板只保留 i=1 的模板语句，功能项仍按需保留。
 // 下标 i 表示应用模板，j 表示功能项，从 1 开始。相同占位符始终复用同一个值。
 // 查询已有记录：parentFunctionId 是功能库父级。按 appId_i 分别查父菜单 parentPermissionId_i 和获授权角色 groupId_i。
@@ -11,7 +11,7 @@
 // permissionItemId_i_j（模板 i 的菜单与功能项 j 的关系主键）、groupPermissionId_i。每条新记录使用独立主键。
 // 本例 auth_temp_permission_item.function_id 指向 functionItemId_j，按目标库实际关联键复核。
 // 业务配置：menuName、menuCode、functionItemName_j、functionItemCode_j、productAttributionCode、applicableVersion。
-// 核对后填写：全表分配的 functionCode、功能排序 functionDisplaySort、逐模板排序 permissionDisplaySort_i、审计人 operatorId 和时间 now。
+// 核对后填写：全表分配的 functionCode、功能排序 functionDisplaySort、逐模板排序 permissionDisplaySort_i、审计人 operatorId 和时间 now。更新全局功能版本时填写已核实的 functionVersionId。
 // 仅在确认替换范围后保留对应 DELETE。未明确随模板授权时移除角色段，版本更新按实际变更保留。
 
 if(true){
@@ -81,7 +81,7 @@ if(true){
         UPDATE auth_temp_application SET template_version=template_version+0.01 WHERE rec_id=${appId_2};
         UPDATE auth_temp_application SET template_version=template_version+0.01 WHERE rec_id=${appId_3};
         UPDATE auth_temp_application SET template_version=template_version+0.01 WHERE rec_id=${appId_4};
-        UPDATE auth_temp_function_version SET template_version=template_version+0.01;
+        UPDATE auth_temp_function_version SET template_version=template_version+0.01 WHERE rec_id=${functionVersionId};
 
     """)
 }

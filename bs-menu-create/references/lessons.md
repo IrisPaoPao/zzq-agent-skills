@@ -61,7 +61,7 @@ function_id = ts * 10**9 + 100001    # 1781593176000100001
 
 ```sql
 UPDATE auth_temp_application SET template_version = template_version + 0.01 WHERE rec_id = <每个app_id>;
-UPDATE auth_temp_function_version SET template_version = template_version + 0.01;
+UPDATE auth_temp_function_version SET template_version = template_version + 0.01 WHERE rec_id = {已核实的功能版本记录ID};
 ```
 
 第一行仅对确认需要同步的受影响模板执行。第二行仅在确认需要发布全局功能/功能项变化时执行一次。
@@ -115,7 +115,7 @@ WHERE code = '<目标>' OR name = '<目标>';
 
 **原因**：脚本生成时没考虑现有数据的 padding 习惯，导致格式不一致。
 
-**预防**：数字部分至少四位，超过四位保留全部有效数字。按 Step 5 查全表，不能只查四位或固定用四位 LPAD 截断长编号。
+**预防**：数字部分至少四位，超过四位保留全部有效数字。按“分配编号并生成脚本”查全表，不能只查四位或固定用四位 LPAD 截断长编号。
 
 ## Case 9: function_code 错位（取了 F2106 而真实 max 是 F3670）
 

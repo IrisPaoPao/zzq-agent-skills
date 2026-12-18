@@ -49,7 +49,7 @@ VALUES
 -- 6. 模板版本与全局功能版本分别判断，仅加入确认需要的更新语句
 -- 以下两条是可选示例，不默认成对执行
 UPDATE auth_temp_application SET template_version = template_version + 0.01 WHERE rec_id = {app_id};
-UPDATE auth_temp_function_version SET template_version = template_version + 0.01;
+UPDATE auth_temp_function_version SET template_version = template_version + 0.01 WHERE rec_id = {已核实的功能版本记录ID};
 ```
 
 模板版本和全局功能版本须分别判定是否更新。仅受影响且按约定需同步的模板更新模板版本；全局功能或功能项变化按约定需要发布时，全局功能版本一次更新一次。产品包绑定变化本身不自动要求两者都递增。
@@ -82,7 +82,7 @@ VALUES
 
 ## 多模板扩展模板
 
-先按主流程 Step 2.1 确认挂载清单。只有一套时跳过本节，多套时仅对清单中的其余模板按缺失关系追加。角色绑定仅适用于明确随模板授权的角色，租户单独授权时跳过：
+先按主流程的“确认应用模板”核对挂载清单。只有一套时跳过本节，多套时仅对清单中的其余模板按缺失关系追加。角色绑定仅适用于明确随模板授权的角色，租户单独授权时跳过：
 
 ```sql
 -- 追加 application_function（每模板一条）
