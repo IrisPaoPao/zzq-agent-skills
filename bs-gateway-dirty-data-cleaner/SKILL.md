@@ -1,6 +1,6 @@
 ---
 name: bs-gateway-dirty-data-cleaner
-description: 数据网关(saas-data-gateway)采集任务脏数据清理 + 重采进度重置技能。给采集任务中文名/id 或场景名/id + 业务日期范围，自动解析 gather_id/system_id/scenario_id、探测实际有数据的月份(gwb_original_*_YYYYMM 物理分表)，生成删除顺序正确的清理 SQL(item→session→batch→data→index)+重采进度重置(gwb_gather_page_record/gwb_gather_log)，或按已验证的事务能力执行。触发场景：用户说"清理脏数据""重新采集""重采""删除采集任务数据""清掉网关数据重采"，或提到 gwb_original / gwb_gather_page_record / 采集断点重置等。区别于 bs-gateway-scene-sql-generator（仅注册场景，不删数据）。
+description: 按采集任务与业务日期清理 saas-data-gateway 的 gwb 数据并重置重采进度。默认生成 SQL，实际删除须明确授权。用于网关重采，不处理对账主题清理或场景注册。
 ---
 
 # 数据网关脏数据清理 + 重采 / Data Gateway Dirty-Data Cleanup + Re-collect
@@ -10,11 +10,11 @@ description: 数据网关(saas-data-gateway)采集任务脏数据清理 + 重采
 针对数据网关（saas-data-gateway）某采集任务入库的脏数据，自动完成：**解析采集任务 ID → 探测实际有数据的月份 → 生成/执行清理 SQL（删脏数据 + 重置采集进度），让任务可重新采集回填**。
 
 清理对象与顺序固定（不可乱）：
-1. `gwb_original_item_YYYYMM`（明细子表，无 LIST 子表的场景删 0 行）
+1. `gwb_original_item`（明细子表，无 LIST 子表的场景删 0 行）
 2. `gwb_data_source_session`（会话，非分表，按 index 的 session_id 定位）
 3. `gwb_data_source_batch`（批次，非分表）
-4. `gwb_original_data_YYYYMM`（数据主表，分表）
-5. `gwb_original_index_YYYYMM`（索引表，分表，最后删）
+4. `gwb_original_data`（数据主表，分表）
+5. `gwb_original_index`（索引表，分表，最后删）
 
 重采进度重置（默认全量）：
 - `gwb_gather_page_record`（断点续采进度，**必须删**，否则重采只从断点往后、不回补历史）
@@ -39,6 +39,8 @@ description: 数据网关(saas-data-gateway)采集任务脏数据清理 + 重采
 - **列名陷阱**：`gwb_original_index` / `gwb_data_source_batch` 用 `scenario_id`；`gwb_original_data` 用 `scene_id`。两者含义一致（都 = `gwb_scene.rec_id`）但列名不同，复制 SQL 时勿混。
 - **执行能力边界**：生成 SQL 为默认模式；用户要求执行多表清理时，按 `bs-database-query` 核对目标数据库和事务范围，使用同一次 `usql -X -w -q -v ON_ERROR_STOP=1 -1 '<连接名>' < '<脚本路径>'`。0.21.4 禁止用 `-1 -f` 执行事务脚本；先确认事务表和跨分片限制，不支持所需原子性时说明限制，不拆成逐条提交。
 - **采集任务→场景的关联**：`gwb_gather_config` 无 scene_id 列，需经 `system_id → gwb_docking_system.scene_id → gwb_scene.rec_id` 解析出 `scenario_id`。
+- **任务范围**。索引表始终限定 `gather_id`、场景、系统和业务日期。主表通过 `data_source_index_id` 关联该索引集合，兼容主表没有 `gather_id` 列或旧值为空的情况。索引归属缺失的记录单独列出，不能扩大到整个场景或系统清理。
+- **共享父记录**。会话和批次仅删除目标索引引用且没有范围外索引引用的记录。范围外包括其他任务、其他场景/系统、日期范围外及归属为空的索引。共享记录保留并在交付中说明。
 - **重采起始日期** = `gwb_gather_config.start_time`；删了 `gwb_gather_page_record` 后下次执行即从 start_time 重头采。
 - **雪花 id 精度陷阱（致命）**：`rec_id` / `system_id` 等是 19 位雪花 id，JSON 中的大整数会被 JS 浮点截断（如真实 `6203537512649891840` 被显示成 `6203537512649892000`，末 4 位失真）。**绝不能用返回的数字 id 拼后续 SQL**，否则查询条件错误、删错或删不到。解析 ID 时必须额外 `SELECT CAST(rec_id AS CHAR) ...` 取字符串真值，后续所有 SQL 都用字符串真值（数字列直接写裸数字字面量即可，MySQL 会按数值比较；务必用 CAST 出来的字符串，不要用截断后的数字）。
 
@@ -82,6 +84,7 @@ SELECT DATE_FORMAT(transaction_date,'%Y%m') AS ym, COUNT(*) AS cnt,
        MIN(transaction_date) AS min_d, MAX(transaction_date) AS max_d
 FROM gwb_original_index
 WHERE scenario_id = :SCENE_ID AND system_id = :SYSTEM_ID
+  AND gather_id = :GATHER_ID
   AND transaction_date >= DATE ':DATE_FROM'
   AND transaction_date <  DATE ':DATE_TO'
 GROUP BY DATE_FORMAT(transaction_date,'%Y%m')
@@ -95,66 +98,9 @@ ORDER BY ym;
 ### Step 3：确定执行模式
 用户已明确要求执行时，在授权范围内继续预检；仅要求脚本或未明确执行时只生成 SQL，不重复询问模式。
 
-### Step 4a：生成 SQL 脚本（默认）
-用逻辑表名 + `transaction_date` 范围条件，TDSQL 代理自动路由到所有相关分片，**一组语句覆盖整个日期范围**（不需逐月拆分）。删除顺序固定：
+生成或执行前必须核对任务过滤、共享引用、重置范围和事务限制，先读 [详细流程](references/cleanup.md)。
 
-```sql
--- ########## 清理 transaction_date ∈ [:DATE_FROM, :DATE_TO) ##########
-
--- 预检（各表待删行数）
-SELECT COUNT(*) AS item_cnt FROM gwb_original_item
- WHERE pid IN (SELECT rec_id FROM gwb_original_data
-               WHERE scene_id=:SCENE_ID AND system_id=:SYSTEM_ID
-                 AND transaction_date>=DATE ':DATE_FROM' AND transaction_date<DATE ':DATE_TO');
-
--- 1) 明细子表（无 LIST 子表的场景删 0 行）
-DELETE FROM gwb_original_item
- WHERE pid IN (SELECT rec_id FROM gwb_original_data
-               WHERE scene_id=:SCENE_ID AND system_id=:SYSTEM_ID
-                 AND transaction_date>=DATE ':DATE_FROM' AND transaction_date<DATE ':DATE_TO');
-
--- 2) 会话（非分表，按 index 的 session_id 定位）
-DELETE FROM gwb_data_source_session
- WHERE rec_id IN (SELECT DISTINCT session_id FROM gwb_original_index
-                  WHERE scenario_id=:SCENE_ID AND system_id=:SYSTEM_ID
-                    AND transaction_date>=DATE ':DATE_FROM' AND transaction_date<DATE ':DATE_TO');
-
--- 3) 批次（非分表）
-DELETE FROM gwb_data_source_batch
- WHERE scenario_id=:SCENE_ID AND system_id=:SYSTEM_ID
-   AND bus_date>=DATE ':DATE_FROM' AND bus_date<DATE ':DATE_TO';
-
--- 4) 数据主表（分表，逻辑表名自动路由）
-DELETE FROM gwb_original_data
- WHERE scene_id=:SCENE_ID AND system_id=:SYSTEM_ID
-   AND transaction_date>=DATE ':DATE_FROM' AND transaction_date<DATE ':DATE_TO';
-
--- 5) 索引表（分表，最后删）
-DELETE FROM gwb_original_index
- WHERE scenario_id=:SCENE_ID AND system_id=:SYSTEM_ID
-   AND transaction_date>=DATE ':DATE_FROM' AND transaction_date<DATE ':DATE_TO';
-```
-
-重采进度重置（默认全量）：
-```sql
--- ---- A. 断点续采进度（必须删，否则重采不回补历史）----
-DELETE FROM gwb_gather_page_record
- WHERE gather_id=:GATHER_ID AND system_id=:SYSTEM_ID;
-
--- ---- B. 采集日志（可选，默认清理；按业务日期范围限定）----
-DELETE FROM gwb_gather_log
- WHERE gather_id=:GATHER_ID AND system_id=:SYSTEM_ID
-   AND bus_start_date>=DATE ':DATE_FROM' AND bus_start_date<DATE ':DATE_TO';
-```
-
-脚本头/尾加事务提示：
-```sql
--- ⚠️ 执行前：① 已备份 ② 确认本批数据可重新采集 ③ 建议在事务内执行，核对行数无误再 COMMIT，有疑问则 ROLLBACK。
--- START TRANSACTION;  -- (MySQL 客户端)
--- ... 上述 DELETE ...
--- 核对：SELECT COUNT(*) FROM gwb_original_data WHERE scene_id=:SCENE_ID AND system_id=:SYSTEM_ID AND transaction_date>=DATE ':DATE_FROM' AND transaction_date<DATE ':DATE_TO';  -- 应返回 0
--- COMMIT;   -- 行数不符或有疑问则 ROLLBACK;
-```
+使用 Skill 目录下的 `scripts/generate_cleanup.py`，传入已确认的 `--gather-id`、`--scene-id`、`--system-id`、`--date-from`、`--date-to`（ISO 日期，左闭右开）。默认仅输出各表 COUNT。交付完整脚本时传 `--include-delete`，保留采集日志时传 `--keep-log`。脚本只写标准输出，不连接数据库。先单独核对预检结果，禁止把完整输出直接管道到数据库。断点表重置覆盖整个任务和系统，与日期无关。
 
 ### Step 4b：执行前预检
 1. 对每个有数据的月份、每个待删表，先 `SELECT COUNT(*)` 展示待删行数。
@@ -166,8 +112,8 @@ DELETE FROM gwb_gather_log
 
 - 任何 DELETE 执行前，必须先展示解析出的 ID + 各表预检行数。
 - 实际 DELETE 必须有用户明确执行授权；复用当前任务已给授权，目标或范围发生变化时重新核对。
-- 每个 DELETE 都按 `system_id` + `scenario_id`/`scene_id` + 日期范围限定，**绝不裸 `DELETE FROM`**。
-- 生成脚本模式不执行任何 DML，交付文件放在 `.mixed/deliverables/yyyy-MM-dd/`。
+- 每个 DELETE 直接限定目标任务范围，或通过已核对的任务索引集合定位。会话和批次还需排除共享引用，不能仅按场景、系统和日期扩大删除范围。
+- 生成脚本模式仅交付 SQL，按当前工作区 `AGENTS.md` 放在工作区根目录的 `.mixed/deliverables/<任务目录>/`，聚合工作区使用聚合根目录并复用已有任务目录。
 - 明确标注 `index` 用 `scenario_id`、`data` 用 `scene_id`。
 
 ## Notes / 注意事项

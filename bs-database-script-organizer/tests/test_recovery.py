@@ -266,8 +266,8 @@ class RecoveryTests(unittest.TestCase):
 
         # 1. 普通表：sub_and_not_create = False
         with patch.object(organizer, 'execute_batch_transform', return_value={
-            f"industry::{script_file.name}::tdsql": ("sql", None, False),
-            f"industry::{script_file.name}::TDSQL_LEGACY": ("sql", None, False),
+            f"{script_file.relative_to(self.root).as_posix()}::tdsql": ("sql", None, False),
+            f"{script_file.relative_to(self.root).as_posix()}::TDSQL_LEGACY": ("sql", None, False),
         }):
             writes, moves, schema_appends, _, _ = organizer.plan(self.root, [group], '20260909')
             # 不应该有任何 business/ 下的写操作，schema_appends 应该为空
@@ -277,14 +277,60 @@ class RecoveryTests(unittest.TestCase):
 
         # 2. 分表分库：sub_and_not_create = True
         with patch.object(organizer, 'execute_batch_transform', return_value={
-            f"industry::{script_file.name}::tdsql": ("sql", None, True),
-            f"industry::{script_file.name}::TDSQL_LEGACY": ("sql", None, True),
+            f"{script_file.relative_to(self.root).as_posix()}::tdsql": ("sql", None, True),
+            f"{script_file.relative_to(self.root).as_posix()}::TDSQL_LEGACY": ("sql", None, True),
         }):
             writes, moves, schema_appends, _, _ = organizer.plan(self.root, [group], '20260909')
             # 应该有 business/ 下的写操作和 schema_appends
             business_writes = [p for p in writes if 'business' in str(p) and not str(p).endswith('schema_version.sql')]
             self.assertEqual(1, len(business_writes))
             self.assertEqual(1, len(schema_appends))
+
+
+class PlanScopeTests(unittest.TestCase):
+    def check_isolated_scripts(self, directories, separator):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / '行业应用/tool/config'
+            config.mkdir(parents=True)
+            (config / 'sys-config.table').write_text('tdsqlDatabaseDirList="tdsql"\n')
+            filename = f'2026-11-06_author_01{separator}shared_TDSQL_[1.0.0].groovy'
+            expected = {}
+            for number, location in enumerate(directories, 1):
+                script = root / '行业应用/temp' / location / filename
+                script.parent.mkdir(parents=True)
+                script.write_text(f'SELECT {number};')
+                expected[script] = script.read_bytes()
+
+            def transform(tasks, platform_root):
+                self.assertEqual(len(tasks), len({task['id'] for task in tasks}))
+                return {task['id']: (Path(task['file_path']).read_text(), None, True)
+                        for task in tasks}
+
+            scripts = organizer.discover(root, 'industry', None, None, None)
+            with patch.object(organizer, 'execute_batch_transform', side_effect=transform):
+                writes, moves, _, _, _ = organizer.plan(root, organizer.groups(scripts), '20261106')
+            for script in scripts:
+                output = organizer.migration_general(
+                    root, script.platform, script.business, script.version, script.child,
+                ) / 'tdsql' / organizer.output_name(script, 1)
+                legacy = organizer.business_directory(root, script.business, script.child) / script.version / output.name
+                self.assertEqual(expected[script.path], writes[output])
+                self.assertEqual(expected[script.path], writes[legacy])
+            self.assertEqual(set(expected), {source for source, _ in moves})
+
+    def test_same_filename_across_businesses_keeps_each_translation(self):
+        self.check_isolated_scripts(['01_standard', '18_data_gateway'], '__')
+
+    def test_same_filename_across_project_children_keeps_each_translation(self):
+        self.check_isolated_scripts(['07_projectized/350001_law', '07_projectized/440001_his'], '__')
+
+    def test_normalized_filenames_across_businesses_keep_each_source(self):
+        self.check_isolated_scripts(['01_standard', '18_data_gateway'], '_')
+
+    def test_normalized_filenames_across_project_children_keep_each_source(self):
+        self.check_isolated_scripts(['07_projectized/350001_law', '07_projectized/440001_his'], '_')
+
 
 if __name__ == '__main__':
     unittest.main()

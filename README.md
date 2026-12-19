@@ -120,3 +120,14 @@ git commit -m "chore: 优化技能流程"
 ## 许可
 
 仅个人使用与团队内分享，无明确开源许可。
+
+## 跨工具工作流
+
+| Skill | 适用任务 |
+| --- | --- |
+| [bs-environment-resolver](bs-environment-resolver/SKILL.md) | 运行实例、Nacos 与数据库映射 |
+| [bs-e2e-verifier](bs-e2e-verifier/SKILL.md) | HTTP、业务数据和下游结果验证 |
+| [bs-release-check](bs-release-check/SKILL.md) | 只读核对发布版本、脚本和构建证据 |
+| [bs-log-diagnosis](bs-log-diagnosis/SKILL.md) | 串联异常、实例版本与源码历史 |
+
+聚合工作区可使用相邻工具仓库的 `bsq-doctor skills` 检查安装差异。同步使用 Skill 声明名，例如 `bsq-doctor sync bsq-jira-query` 仅预览。

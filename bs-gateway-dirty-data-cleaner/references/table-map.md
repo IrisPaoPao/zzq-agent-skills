@@ -4,11 +4,11 @@
 
 | 表 | 是否分表 | 角色 | 关联键 |
 |---|---|---|---|
-| `gwb_original_index_YYYYMM` | 分表 | 原始数据索引（幂等） | scenario_id、system_id、transaction_date、session_id、gather_id |
+| `gwb_original_index_YYYYMM` | 分表 | 原始数据索引（幂等） | scenario_id、system_id、transaction_date、session_id、batch_id、gather_id |
 | `gwb_original_data_YYYYMM` | 分表 | 原始数据主表 | scene_id、system_id、transaction_date、data_source_index_id |
 | `gwb_original_item_YYYYMM` | 分表 | 原始数据明细（LIST 子表） | pid → original_data.rec_id、transaction_date |
 | `gwb_data_source_session` | 非分表 | 数据源会话 | rec_id ← index.session_id |
-| `gwb_data_source_batch` | 非分表 | 数据源批次 | scenario_id、system_id、bus_date |
+| `gwb_data_source_batch` | 非分表 | 数据源批次 | rec_id ← index.batch_id，scenario_id、system_id、bus_date |
 | `gwb_gather_page_record` | 非分表 | 断点续采进度（**重采必删**） | gather_id、system_id、bus_start_date |
 | `gwb_gather_log` | 非分表 | 采集日志（展示用，可选清理） | gather_id、system_id、bus_start_date |
 | `gwb_gather_config` | 非分表 | 采集任务配置 | rec_id(=gather_id)、gather_name、system_id、start_time |
@@ -39,6 +39,13 @@ gwb_original_item.pid           = gwb_original_data.rec_id
 ```
 
 > 注意：`gwb_gather_config` 无 scene_id 列，场景只能经 `system_id → gwb_docking_system.scene_id` 间接得到。
+
+## 单任务清理范围
+
+- 以 `gwb_original_index.gather_id` 为任务归属，场景、系统和日期条件同时保留。同一系统下可以存在多个采集任务。
+- 主表按 `data_source_index_id` 关联目标索引集合，明细再按 `pid` 关联目标主表，并保留日期路由条件。旧主表缺少 `gather_id` 或值为空时使用相同关联，不能把空值视为属于当前任务。
+- 会话和批次按目标索引中的 `session_id`、`batch_id` 取候选。任何范围外或归属为空的索引仍引用候选时，保留该父记录。没有索引可证明归属的孤立记录单独报告。
+- 删除前保留目标主键集合，删除后按该集合核对，避免索引删除后再通过空索引集合查询主表而误报成功。
 
 ## 删除顺序理由（固定，不可乱）
 

@@ -124,5 +124,5 @@ VALUES (6352466610017526581, 'system', 'system', '2026-05-27 10:00:00', 'system'
 1. **目标数据库**：以 `bs-database-query` 核对的 usql 连接名和 schema 为准。
 2. 主键保持整数精度，并沿用当前项目 ID 生成机制；每个关系/参数记录使用独立主键，外键统一引用场景主键。
 3. Time uses current time / 时间使用当前时间
-4. 只输出 SQL，不包装 Flyway 脚本；写入 `.mixed/deliverables/yyyy-MM-dd/`。生成脚本不执行 DML。
+4. 交付纯 SQL，按当前工作区 `AGENTS.md` 写入工作区根目录的 `.mixed/deliverables/<任务目录>/`，聚合工作区使用聚合根目录并复用已有任务目录。生成脚本仅写文件。
 5. Auto-read and parse after user provides script path / 用户提供脚本路径后，自动读取并解析

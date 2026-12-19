@@ -1,6 +1,6 @@
 ---
 name: bs-reconciliation-data-cleaner
-description: 对账业务(saas-reconciliation-business)按主题清理对账数据技能。给对账主题中文名/theme_id(+可选业务日期范围)，自动解析 theme_id、探测实际有数据的月份(rec_recon_result_YYYYMM 等按月物理分表)，生成删除顺序正确的清理 SQL(逐月分表 DELETE 结果/核对/疑点表 + 任务/进度/日志 + 疑点处理/关联 + 重置疑点策略 progress_date)，或按已验证的事务能力执行。触发场景：用户说"清理对账数据""删除对账主题数据""删对账结果""清掉某主题的对账记录""重新对账前清数据"，或提到 rec_recon_result / rec_check_data / rec_recon_susp / theme_id 清理等。区别于 bs-gateway-dirty-data-cleaner（清的是数据网关 gwb_* 采集脏数据，本 skill 清的是对账 rec_* 业务数据）。
+description: 按对账主题清理 saas-reconciliation-business 的 rec 结果、核对、疑点和进度数据，区分整主题与指定日期。默认生成 SQL，执行须明确授权。网关重采使用 bs-gateway-dirty-data-cleaner。
 ---
 
 # 对账数据清理 / Reconciliation Data Cleanup
@@ -84,91 +84,12 @@ description: 对账业务(saas-reconciliation-business)按主题清理对账数�
 
 解析完成后，**展示解析结果**（theme_id / theme / org_id / check_start_date~check_end_date）供用户核对；只有多条候选或目标不一致时才询问，唯一明确的结果继续后续步骤。
 
-### Step 2：探测实际有数据的物理月表
-先列出库里实际存在的按月分表，再确认哪些月份对该主题有数据。
-
-1) 列出物理月表（**MySQL**）：
-```sql
-SELECT table_name FROM information_schema.tables
-WHERE table_schema = DATABASE()
-  AND (table_name LIKE 'rec_recon_result_%'
-    OR table_name LIKE 'rec_check_data_%'
-    OR table_name LIKE 'rec_recon_susp_%')
-ORDER BY table_name;
-```
-**Oracle** 版（查 `user_tables`，表名大写，`_` 加 `ESCAPE`）：
-```sql
-SELECT table_name FROM user_tables
-WHERE table_name LIKE 'REC\_RECON\_RESULT\_%' ESCAPE '\'
-   OR table_name LIKE 'REC\_CHECK\_DATA\_%' ESCAPE '\'
-   OR table_name LIKE 'REC\_RECON\_SUSP\_%' ESCAPE '\'
-ORDER BY table_name;
-```
-
-2) 对三类表分别探测，再取有数据月份的并集。不能仅根据结果表有数据的月份决定是否检查核对/疑点表，否则会漏掉“尚未产生结果”或部分失败留下的数据。
-
-从上一步实际表名中严格筛选 `rec_recon_result_YYYYMM`、`rec_check_data_YYYYMM`、`rec_recon_susp_YYYYMM` 及有效月份。用户指定范围时只取相交月份；未指定时覆盖所有实际存在的月份，不能按主题创建时间排除历史业务数据。表多时按适度批次使用 `UNION ALL`，每行包含真实表名和月份，避免一个结果为零就跳过其他表。
-
-以下示例针对指定日期范围；只生成实际存在表的分支，日期值按目标方言填写：
-
-```sql
-SELECT table_name, ym, cnt FROM (
-  SELECT 'rec_recon_result_202601' AS table_name, '202601' AS ym, COUNT(*) AS cnt
-  FROM rec_recon_result_202601
-  WHERE theme_id = :THEME_ID AND transaction_date >= DATE ':DATE_FROM' AND transaction_date < DATE ':DATE_TO'
-  UNION ALL
-  SELECT 'rec_check_data_202601', '202601', COUNT(*) FROM rec_check_data_202601
-  WHERE theme_id = :THEME_ID AND transaction_date >= DATE ':DATE_FROM' AND transaction_date < DATE ':DATE_TO'
-  UNION ALL
-  SELECT 'rec_recon_susp_202601', '202601', COUNT(*) FROM rec_recon_susp_202601
-  WHERE theme_id = :THEME_ID AND transaction_date >= DATE ':DATE_FROM' AND transaction_date < DATE ':DATE_TO'
-) counts_by_table WHERE cnt > 0 ORDER BY ym, table_name;
-```
-
-保留“表名 + 月份 + 范围 + 行数”的待删清单，据此生成删除，不假设三类表在同一月份都存在。三类月表全为零仍需独立检查请求范围内的任务、日志和疑点处理等非分表数据；全部待处理对象都为空时报告无数据，不生成无意义变更。
+解析主题后必须探测实际月份和物理表，按数据库方言执行时，先读 [详细流程](references/months.md)。
 
 ### Step 3：确定执行模式
 用户已明确要求执行时，在授权范围内继续预检；仅要求脚本或未明确执行时只生成 SQL，不重复询问模式。
 
-### Step 4a：生成 SQL 脚本（默认）
-对探测到有数据的每个月，逐月生成分表 DELETE；非分表表各一条。删除顺序见下（先子后主、策略最后 UPDATE）。
-
-下例仅用于用户明确要求“整主题清理”，以月份 `202506`、`202512` 为例（实际按 Step 2 的待删清单替换）。指定日期范围时必须为每张有日期列的表添加同一范围条件，不能直接使用下面的整主题 SQL。`:THEME_ID` 用字符串真值：
-
-```sql
--- ⚠️ 执行前：① 已备份 ② 确认本主题数据可重新对账 ③ 建议在事务内执行，核对行数无误再 COMMIT，有疑问 ROLLBACK。
--- START TRANSACTION;  -- (MySQL 客户端)
-
--- ===== A. 按月分表（逐月，月份以库内实际物理表为准）=====
--- 1) 对账结果表
-DELETE FROM rec_recon_result_202506 WHERE theme_id = :THEME_ID;
-DELETE FROM rec_recon_result_202512 WHERE theme_id = :THEME_ID;
--- 2) 核对数据表
-DELETE FROM rec_check_data_202506  WHERE theme_id = :THEME_ID;
-DELETE FROM rec_check_data_202512  WHERE theme_id = :THEME_ID;
--- 3) 对账疑点表
-DELETE FROM rec_recon_susp_202506  WHERE theme_id = :THEME_ID;
-DELETE FROM rec_recon_susp_202512  WHERE theme_id = :THEME_ID;
-
--- ===== B. 任务 / 进度 / 日志（非分表）=====
-DELETE FROM rec_reconciliation_task     WHERE theme_id = :THEME_ID;
-DELETE FROM rec_recon_progress_log       WHERE theme_id = :THEME_ID;
-DELETE FROM rec_reconciliation_log       WHERE theme_id = :THEME_ID;
-DELETE FROM rec_reconciliation_progress  WHERE theme_id = :THEME_ID;
-DELETE FROM rec_recon_prog_appe          WHERE theme_id = :THEME_ID;
-
--- ===== C. 疑点处理 / 关联（非分表）=====
-DELETE FROM rec_suspicious_processe_item WHERE theme_id = :THEME_ID;
-DELETE FROM rec_suspicious_relate_data   WHERE theme_id = :THEME_ID;
-
--- ===== D. 疑点策略（重置进度日期，非删除！）=====
-UPDATE rec_suspicious_strategy SET progress_date = NULL WHERE theme_id = :THEME_ID;
-
--- 核对：SELECT COUNT(*) FROM rec_recon_result_202506 WHERE theme_id = :THEME_ID;  -- 应返回 0
--- COMMIT;   -- 行数不符或有疑问则 ROLLBACK;
-```
-
-> 用户指定日期范围时，按月分表的 DELETE 必须加 `AND transaction_date >= DATE ':DATE_FROM' AND transaction_date < DATE ':DATE_TO'`。非分表须核对真实业务日期列，不能把创建时间当业务日期；有匹配日期列则限定范围，没有直接范围字段时说明无法安全按日期直删，不自动扩为整主题删除。疑点策略进度是整主题状态，局部日期清理不自动置空，须明确其重跑影响并取得该范围的授权。
+生成脚本或执行前必须核对整主题与限定日期的区别、表顺序和策略更新范围，先读 [详细流程](references/cleanup.md)。
 
 ### Step 4b：执行前预检
 1. 对每张待删表，使用与最终 DELETE/UPDATE 完全相同的条件执行 `SELECT COUNT(*)`，展示待处理行数。
@@ -184,7 +105,7 @@ UPDATE rec_suspicious_strategy SET progress_date = NULL WHERE theme_id = :THEME_
 - 每个 DELETE 都按 `theme_id` 限定，**绝不裸 `DELETE FROM`**。
 - 按月分表只删 Step 2 探测到**实际存在**的物理月表，不凭空拼月份。
 - `rec_suspicious_strategy` 永远是 UPDATE progress_date，**绝不 DELETE**。
-- 生成脚本模式不执行任何 DML，交付文件放在 `.mixed/deliverables/yyyy-MM-dd/`。
+- 生成脚本模式仅交付 SQL，按当前工作区 `AGENTS.md` 放在工作区根目录的 `.mixed/deliverables/<任务目录>/`，聚合工作区使用聚合根目录并复用已有任务目录。
 
 ## Notes / 注意事项
 

@@ -25,39 +25,12 @@ npm install
 npm link
 bs-java-run --version
 
-node /Users/zhangzhengqing/work/project/tools_and_skills/bs-java-run/bin/bs-java-run.js --help
+node /Users/zhangzhengqing/work/project/tools_and_skills/bs-project-tools/bs-java-run/bin/bs-java-run.js --help
 ```
 
 运行前置条件是有效 JDK、全局可用的 Maven、可连接当前环境的 Nacos 和登录接口。Java 根目录可来自 BS_JAVA_HOME 或当前模式的 JAVARUN.local.md。内网连接异常时先检查代理和 NO_PROXY。
 
-## 两种配置模式
-
-### 工作区模式
-
-使用 --workspace <directory>、BS_JAVARUN_WORKSPACE 或工作区根目录的 javarun 时，配置目录严格为目标目录下的 .bs-java-run。工作区读取不到配置时直接失败，不回退工具目录配置。
-
-```bash
-bs-java-run workspace init /path/to/aggregate
-cd /path/to/aggregate
-
-./javarun doctor
-./javarun update
-./javarun update --configure
-./javarun update --configure --replace-all
-./javarun status
-./javarun up <service> --env <env> --yes
-./javarun smoke <service> --env <env> --build
-```
-
-workspace init 会扫描直接的 Maven server 项目，交互收集运行环境、Nacos、登录接口和可用用户；密码无回显。它生成 javarun、.bs-java-run/JAVARUN.md、私有配置模板、清单和忽略规则。doctor 只校验 Java、Maven、配置和构建产物，缺少 WAR 只告警，不构建、不启动、不修改文件。
-
-workspace update 重新扫描服务并刷新托管配置。update --configure 先备份共享和私有配置，展示已脱敏差异后原子写入；默认按名称合并，未录入的环境和账户保留。只有 --replace-all 才删除未重新录入的环境或账户，并要求交互式二次确认。smoke 会真实启动服务，默认只回收本次启动实例；只有明确指定 --keep-running 才保留。
-
-工作区默认把日志放在 .bs-java-run/logs，把 PID 放在工作区运行目录，把历史放在 .bs-java-run/history。生成的 javarun 记录了 CLI 路径；路径失效时用可用的 bs-java-run 重新执行 workspace init 或 workspace update。
-
-### 普通工具模式
-
-未指定工作区时才读取工具目录 JAVARUN.md 和 JAVARUN.local.md。普通模式的历史没有持久化工作区时只保存在当前进程内，后续 CLI 不能查询。不要把工作区模式误写成会回退工具目录。
+初始化、更新配置或区分工作区与普通工具模式时，先读 [详细流程](references/workspace.md)。
 
 ## 命令工作流
 
@@ -135,31 +108,7 @@ login/token 使用当前配置模式的账号。token 每次重新登录，不�
 
 localhost 接口验证前，从配置或真实 Network 请求确认上下文路径、页面标识和业务参数。将构建成功、进程/端口 ready、curl 结果和业务结果分开报告，不能把构建或 status 结果称为 E2E。
 
-## 历史和反馈
-
-有工作区时，下列 runtime 命令创建并持久化 run：build、start、up、stop、restart、login、token、workspace init、workspace update、workspace smoke。status、doctor、history、feedback 只读或追加记录，不创建新 run。
-
-查询：
-
-```bash
-bs-java-run history
-bs-java-run history --limit 50 --service <service>
-bs-java-run history --failed --json --workspace <directory>
-bs-java-run history --run-id <uuid>
-```
-
-history 参数是 -n/--limit（默认 20）、--service、--failed、--run-id/--runId、--json 和 --workspace。普通模式逐行摘要；过滤错误和告警写 stderr。--json 的 stdout 是 store.list 完整对象 records、truncated、queryError、storageWarning。
-
-feedback 的 runId 可用位置参数或 --run-id/--runId 指定，故障描述必须从 stdin 读取固定 JSON：
-
-```bash
-printf '%s\n' '{"phenomenon":"服务启动后退出","steps":["查看 status","检查本次启动日志"],"verification":"确认端口和日志","confidence":"confirmed"}' \
-  | bs-java-run feedback --run-id <uuid> --json --workspace <directory>
-```
-
-输入只允许 phenomenon、steps、verification、confidence 四个字段；phenomenon/verification 每项最多 1000 字符，steps 为 1 到 20 项且每项最多 1000 字符，confidence 只能是 confirmed 或 suspected，整个输入不超过 64 KiB。凭据样式文本会脱敏。成功 JSON 含 runId、saved、storageWarning；普通模式成功输出一行，错误写 stderr。
-
-历史记录默认保留 30 天、总量不超过 20 MiB、单记录不超过 256 KiB，目录 0700、文件 0600。记录不保存原始命令行、密码、Token、Cookie、实例 UUID 或完整 JVM 参数。历史查询先定位 runId 和失败阶段，再检查对应日志和 status JSON，最后用 feedback 记录可复现现象、步骤和验证；历史只是线索，不能替代当前现场。
+需要定位历史运行、查看日志或反馈问题时，先读 [详细流程](references/history.md)。
 
 ## 配置规则
 

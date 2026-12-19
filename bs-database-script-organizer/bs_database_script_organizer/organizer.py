@@ -759,19 +759,22 @@ def plan(
                     validate_groovy_compatibility(current.path, text)
                     source_texts[current.path] = text
 
+                # 完整相对路径区分业务与项目化子目录中的同名草稿。
+                source_path = current.path.relative_to(database_root)
                 # Ensure canonical path
                 if JAR_FILE_RE.fullmatch(current.path.name):
                     c_path = current.path
                 else:
-                    c_path = temp_dir / (
+                    c_path = temp_dir / source_path.parent / (
                         f"{current.date}_{current.author}_{current.order_text}__{current.stem}_"
                         f"{current.source}_[{current.version}].{current.ext}"
                     )
+                    c_path.parent.mkdir(parents=True, exist_ok=True)
                     if not c_path.exists():
                         shutil.copyfile(current.path, c_path)
 
                 for target in targets[current.source]:
-                    task_id = f"{group.platform}::{current.path.name}::{target}"
+                    task_id = f"{source_path.as_posix()}::{target}"
                     platform_tasks.setdefault(group.platform, []).append({
                         "id": task_id,
                         "file_path": str(c_path),
@@ -783,7 +786,7 @@ def plan(
 
                 # If industry TDSQL, also need TDSQL transform for legacy business/ check
                 if group.platform == "industry" and current.source == "TDSQL":
-                    legacy_task_id = f"{group.platform}::{current.path.name}::TDSQL_LEGACY"
+                    legacy_task_id = f"{source_path.as_posix()}::TDSQL_LEGACY"
                     platform_tasks.setdefault(group.platform, []).append({
                         "id": legacy_task_id,
                         "file_path": str(c_path),
@@ -811,8 +814,9 @@ def plan(
             generated_sequences: dict[tuple[str, str], int] = {}
 
             for current in group.scripts:
+                source_path = current.path.relative_to(database_root)
                 for target in targets[current.source]:
-                    task_id = f"{group.platform}::{current.path.name}::{target}"
+                    task_id = f"{source_path.as_posix()}::{target}"
                     target_sql, sharding_yaml, _ = batch_results[task_id]
                     if current.ext == "groovy":
                         verify_translation_integrity(
@@ -848,7 +852,7 @@ def plan(
 
                 # Legacy business/ folder support for industry TDSQL
                 if group.platform == "industry" and current.source == "TDSQL":
-                    legacy_task_id = f"{group.platform}::{current.path.name}::TDSQL_LEGACY"
+                    legacy_task_id = f"{source_path.as_posix()}::TDSQL_LEGACY"
                     legacy_sql, sharding_yaml, sub_and_not_create = batch_results[legacy_task_id]
 
                     if sharding_yaml and original_sharding is not None and sharding_yaml != original_sharding:
