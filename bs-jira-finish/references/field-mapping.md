@@ -41,8 +41,8 @@ actions = client._request("GET", path + "/transitions",
 
 ## 写入与复核
 
-1. 先确认全部授权动作可行。写前重读，保留原文和他人内容，按段合并，忽略已有相同内容。并发变化时重新比对。无法确定的冲突不覆盖。
+1. 按[收尾预览](preview.md)核对用户确认的单号、字段值、评论正文和流转动作。确认全部授权动作可行。写前重读，保留原文和他人内容，按段合并，忽略已有相同内容。若相关字段、评论或状态变化，暂停写入，重新比对并展示差异，再次确认。无法确定的冲突不覆盖。
 2. 普通可编辑字段用 client.update_issue(key, fields)，fields 仅含获授权且有变化的字段。仅在流转页可写的字段须同时获得流转授权，不能用描述或评论代填。
 3. 只加评论用 `bsq-jira comment add <KEY> --body "<正文>"`。流转先用 `bsq-jira issue transition <KEY> --list` 核实，再用 `bsq-jira issue transition <KEY> --to "<目标状态>"`，同时获评论授权可附加 --comment，避免重复发送。
 4. 需要随流转提交字段时，改用客户端 POST /issue/{key}/transitions，JSON 中 transition.id 取目标动作 ID，fields 仅含该动作允许且获授权的字段。如同时写评论，使用 update.comment 数组中的 add.body。不要再执行同一 CLI 流转。缺必填值、权限或目标动作时报告阻塞，不绕过流程。
-5. 重新查询 issue show、专用字段及 comment list，分别核对最终状态、日期、字段正文和评论。超时或部分失败先回读，禁止盲目重试。已达目标状态时跳过流转。
+5. 重新查询 issue show、专用字段及 comment list，分别核对工时、BUG类型、字段全文、评论是否唯一新增、最终状态、完成日期和经办人变化。超时或部分失败先回读，禁止盲目重试。已达目标状态时跳过流转。
