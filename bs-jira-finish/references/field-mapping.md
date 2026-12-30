@@ -1,0 +1,39 @@
+# 字段与流转
+
+以下为 YLZHXT 历史样本映射。每次以目标单据的字段名称、类型、可写性和工作流为准。
+
+| 名称 | 历史 ID |
+|---|---|
+| 研发设计说明 | customfield_11145 |
+| 影响范围说明 | customfield_11104 |
+| BUG类型 | customfield_11202 |
+| BUG原因及修改说明 | customfield_11146 |
+
+开发完成日期按名称动态定位。先核对是否由工作流自动记录，不用当天日期补历史记录。字段未返回、值为空、不可编辑分别报告。
+
+## 读取与预检
+
+先看本机 CLI 帮助。当前 issue show 展示不全，issue update 不支持任意自定义字段。可在 bsq-jira 所用的 Python 环境复用已配置的客户端，以下为只读示例，key 取已核实单号。
+
+```python
+from jira_cli.client import JiraClient
+from jira_cli.config import load_config
+
+cfg = load_config()
+client = JiraClient(cfg["url"], cfg["username"], cfg["password"])
+path = f"/issue/{key}"
+issue = client._request("GET", path, params={"expand": "names,changelog"})
+edit = client._request("GET", path + "/editmeta")["fields"]
+actions = client._request("GET", path + "/transitions",
+                          params={"expand": "transitions.fields"})["transitions"]
+```
+
+核对 names、fields、历史分页、目标动作的 to.name 和 fields。逐字段检查 required、schema、operations、allowedValues。选项按返回的 ID 和结构提交。认证失效停止并提示用户运行 bsq-jira config init。禁止输出凭据、Cookie 或完整敏感响应。
+
+## 写入与复核
+
+1. 先确认全部授权动作可行。写前重读，保留原文和他人内容，按段合并，忽略已有相同内容。并发变化时重新比对。无法确定的冲突不覆盖。
+2. 普通可编辑字段用 client.update_issue(key, fields)，fields 仅含获授权且有变化的字段。仅在流转页可写的字段须同时获得流转授权，不能用描述或评论代填。
+3. 只加评论用 `bsq-jira comment add <KEY> --body "<正文>"`。流转先用 `bsq-jira issue transition <KEY> --list` 核实，再用 `bsq-jira issue transition <KEY> --to "<目标状态>"`，同时获评论授权可附加 --comment，避免重复发送。
+4. 需要随流转提交字段时，改用客户端 POST /issue/{key}/transitions，JSON 中 transition.id 取目标动作 ID，fields 仅含该动作允许且获授权的字段。如同时写评论，使用 update.comment 数组中的 add.body。不要再执行同一 CLI 流转。缺必填值、权限或目标动作时报告阻塞，不绕过流程。
+5. 重新查询 issue show、专用字段及 comment list，分别核对最终状态、日期、字段正文和评论。超时或部分失败先回读，禁止盲目重试。已达目标状态时跳过流转。

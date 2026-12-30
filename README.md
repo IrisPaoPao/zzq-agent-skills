@@ -83,6 +83,7 @@ ln -s ~/.claude/skills-zzq/* ~/.claude/skills/
 | [bs-jenkins-cli](./bs-jenkins-cli/) | 通过 bsq-jenkins CLI 触发和查看 Jenkins 构建（tax-jenkins / saas-jenkins），无需打开浏览器 |
 | [bs-jira-query](./bs-jira-query/) | 通过 bsq-jira CLI 全生命周期管理 Jira 任务（查询详情、修改状态、指派人员、编辑字段），并提供原生、免浏览器登录的附件安全下载能力 |
 | [bs-jira-task-split](./bs-jira-task-split/) | 将 Jira 需求按业务功能和前后端归属拆成可执行任务，核对工时预算，并在授权后创建及关联任务 |
+| [bs-jira-finish](./bs-jira-finish/) | 按需求、编码任务、工单和 Bug 整理提测字段、处理备注，检查遗漏并按授权执行收尾 |
 
 ### 发版流程
 

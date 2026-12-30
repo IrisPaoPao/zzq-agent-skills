@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jira 开发收尾"
+  short_description: "按需求、编码任务、工单和 Bug 核对提测字段并整理开发完成备注"
+  default_prompt: "使用 $bs-jira-finish 检查这张 Jira 的收尾字段并生成填写草稿。"
